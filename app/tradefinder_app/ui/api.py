@@ -25,9 +25,12 @@ from ..trade.ratelimit import RateLimitHalted
 from ..trade.stats import slots_for_ui, stats_for_ui
 from ..trade.transport import TransportError
 from ..updater import UpdateError
+from ..assistant.claude_api import DEFAULT_MODEL, MODEL_IDS, MODELS, ClaudeApiError
+from ..assistant.keystore import KeyFormatError, mask
 
 _KIND = {QueryError: "input", pob.PobError: "input", CharacterSyncError: "sync", TradeApiError: "api",
-         RateLimitHalted: "rate_limit", TransportError: "transport", UpdateError: "update"}
+         RateLimitHalted: "rate_limit", TransportError: "transport", UpdateError: "update",
+         ClaudeApiError: "claude", KeyFormatError: "input", ValueError: "input"}
 
 
 class Api:
@@ -43,11 +46,11 @@ class Api:
             return {"ok": True, "data": fn(**(args or {}))}
         except tuple(_KIND) as e:
             kind = next(k for t, k in _KIND.items() if isinstance(e, t))
-            kind = getattr(e, "kind", kind) if isinstance(e, TradeApiError) else kind
-            return {"ok": False, "error": str(e), "kind": kind}
+            kind = getattr(e, "kind", kind) if isinstance(e, (TradeApiError, ClaudeApiError)) else kind
+            return {"ok": False, "error": applog.scrub(e), "kind": kind}
         except Exception as e:
             applog.log.exception("API call %s failed", method)
-            return {"ok": False, "error": f"Unexpected error: {e}", "kind": "bug",
+            return {"ok": False, "error": applog.scrub(f"Unexpected error: {e}"), "kind": "bug",
                     "trace": applog.scrub(traceback.format_exc(limit=4))}
 
     # ------------------------------------------------------------------ state
@@ -60,7 +63,7 @@ class Api:
                 "build": (b or {}).get("summary"), "has_build": b is not None, "scorer": c.scorer.status(),
                 "signin": c.shell.signin_status() if c.shell else {"open": False},
                 "prices": c.prices.status(), "now": time.time(), "class_names": CLASS_NAMES,
-                "rates": c.trade.rates.get()}
+                "rates": c.trade.rates.get(), "claude": self._claude_status()}
 
     def _m_save_settings(self, values: Dict[str, Any]) -> Dict[str, Any]:
         c = self._ctx
@@ -199,6 +202,68 @@ class Api:
         if self._ctx.shell and hasattr(self._ctx.shell, "quit_app"):
             self._ctx.shell.quit_app()
         return {"installing": True, "file": path.name}
+
+    # ------------------------------------------------------------------ Ask Claude
+    def _claude_status(self) -> Dict[str, Any]:
+        c = self._ctx
+        st = c.keys.status()            # {has_key, masked, backend}: the key itself never reaches the page
+        m = c.storage.get_settings().get("claude_model") or DEFAULT_MODEL
+        st.update({"model": m if m in MODEL_IDS else DEFAULT_MODEL, "models": MODELS,
+                   "console_url": "https://console.anthropic.com/"})
+        return st
+
+    def _m_claude_status(self) -> Dict[str, Any]:
+        return self._claude_status()
+
+    def _m_claude_test(self, key: str = None, model: str = None) -> Dict[str, Any]:
+        """Test a typed key (not saved) or the saved one, against the chosen model. Costs no tokens."""
+        from ..assistant.keystore import validate
+        k = validate(key) if key else None
+        m = model if model in MODEL_IDS else self._claude_status()["model"]
+        r = self._ctx.claude.client.test_key(m, key=k)
+        return {"ok": True, "model": r["display_name"], "masked": mask(k) if k else self._claude_status()["masked"]}
+
+    def _m_claude_save_key(self, key: str, model: str = None) -> Dict[str, Any]:
+        """Checks the key with Anthropic first; a key Anthropic rejects is not stored."""
+        from ..assistant.keystore import validate
+        k = validate(key)
+        m = model if model in MODEL_IDS else self._claude_status()["model"]
+        warning = None
+        try:
+            self._ctx.claude.client.test_key(m, key=k)
+        except ClaudeApiError as e:
+            if e.kind in ("auth", "permission", "bad_request"):
+                raise
+            warning = f"Saved, but couldn't test it now: {e}"
+        backend = self._ctx.keys.set(k)
+        st = self._claude_status()
+        st.update({"saved_to": backend, "warning": warning})
+        return st
+
+    def _m_claude_remove_key(self) -> Dict[str, Any]:
+        self._ctx.keys.delete()
+        self._ctx.claude.clear()
+        return self._claude_status()
+
+    def _m_claude_set_model(self, model: str) -> Dict[str, Any]:
+        if model not in MODEL_IDS:
+            raise QueryError(f"Unknown model {model!r}")
+        self._ctx.storage.set_settings({"claude_model": model})
+        return self._claude_status()
+
+    def _m_chat_send(self, text: str) -> Dict[str, Any]:
+        if not self._ctx.keys.get():
+            raise QueryError("Add your Claude API key in Settings → Ask Claude first.")
+        return self._ctx.claude.send(text)
+
+    def _m_chat_poll(self) -> Dict[str, Any]:
+        return self._ctx.claude.poll()
+
+    def _m_chat_stop(self) -> Dict[str, Any]:
+        return self._ctx.claude.stop()
+
+    def _m_chat_clear(self) -> Dict[str, Any]:
+        return self._ctx.claude.clear()
 
     # ------------------------------------------------------------------ diagnostics
     def _m_diagnostics(self) -> str:

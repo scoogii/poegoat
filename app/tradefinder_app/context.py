@@ -33,6 +33,8 @@ class AppContext:
     prices: PriceCheckService
     scorer: ScorerAdapter
     updater: Optional[Updater] = None
+    keys: Any = None                  # assistant.keystore.KeyStore (Ask Claude API key)
+    claude: Any = None                # assistant.chat.ChatSession (one conversation per session)
     shell: Any = None
     demo: bool = False
     extra: Dict[str, Any] = field(default_factory=dict)
@@ -40,7 +42,7 @@ class AppContext:
 
 def build_context(transport: Transport, data_dir: Optional[Path] = None, *, demo: bool = False,
                   scorer: Optional[ScorerAdapter] = None, ninja_fetcher=None,
-                  intervals: Optional[Dict[str, float]] = None) -> AppContext:
+                  intervals: Optional[Dict[str, float]] = None, keystore=None, claude_opener=None) -> AppContext:
     d = Path(data_dir) if data_dir else paths.data_dir()
     d.mkdir(parents=True, exist_ok=True)
     storage = Storage(d / "tradefinder.sqlite3")
@@ -53,4 +55,10 @@ def build_context(transport: Transport, data_dir: Optional[Path] = None, *, demo
     trade.rates.prices = prices          # budget filter, scorer and Ask Claude share these rates
     trade._apply_rates()
     updater = Updater(__version__, GITHUB_REPO, d / "update_check.json", enabled=False if demo else None)
-    return AppContext(storage=storage, trade=trade, prices=prices, scorer=sc, updater=updater, demo=demo)
+    from .assistant.chat import ChatSession
+    from .assistant.claude_api import ClaudeClient
+    from .assistant.keystore import KeyStore
+    keys = keystore or KeyStore(d)
+    ctx = AppContext(storage=storage, trade=trade, prices=prices, scorer=sc, updater=updater, demo=demo, keys=keys)
+    ctx.claude = ChatSession(ctx, ClaudeClient(keys.get, opener=claude_opener), keys.get)
+    return ctx

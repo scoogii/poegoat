@@ -1,0 +1,259 @@
+"""One Ask Claude conversation per app session (memory only), with the tool-use loop.
+
+The page polls `poll()` (like trade-search jobs) and gets the whole UI transcript; text streams in
+as it arrives. At most MAX_STEPS model calls per question; the last one is sent with
+tool_choice "none" so Claude has to answer in words.
+"""
+from __future__ import annotations
+
+import copy
+import datetime as _dt
+import threading
+import time
+from typing import Any, Callable, Dict, List, Optional
+
+from .. import applog
+from .claude_api import DEFAULT_MODEL, MODEL_IDS, ClaudeApiError, ClaudeClient
+from .keystore import redact
+from .tools import ToolRunner
+
+MAX_STEPS = 8
+MAX_TOKENS = 8000
+TOOL_PROGRESS = {"search_trade": "Searching trade…", "simulate_plan": "Simulating plan…",
+                 "price_check": "Checking poe.ninja…", "get_build_summary": "Reading your build…",
+                 "get_slot_needs": "Reading slot needs…", "make_trade_link": "Building a trade link…"}
+
+SYSTEM_TEMPLATE = """You are "Ask Claude" inside PoeGoat, a Windows companion app for Path of Exile 2 (version 1.0). \
+You are a PoE2 build and trade assistant for this player's own character. Today is {today}. Trade league: {league}.
+
+How to work:
+- Use the tools for facts. Build numbers come from get_build_summary and get_slot_needs; listings and prices only \
+from search_trade and price_check. Never invent listings, prices or stats.
+- search_trade runs a real, rate-limited search through the user's signed-in PoeGoat window. Keep each search \
+focused (2-4 stats) and don't repeat the same search. If it returns not_signed_in, ask the user to click \
+"Open sign-in window" (bottom left of PoeGoat), sign in, and ask again; offer make_trade_link meanwhile.
+- PLAN RULE (mandatory): before recommending ANY change that affects resistances, attributes or Spirit (a gear \
+swap, a rune, removing an item, or a passive change), you MUST call simulate_plan with the FULL set of changes you are \
+about to recommend, all together in one call (use listing_id for items from search_trade). Only recommend a plan \
+whose result has ok=true, or else state each remaining violation and how to fix it, using the result's fixes.
+- Never do resistance, attribute or Spirit arithmetic yourself. Quote the simulator's numbers (before → after, \
+shortfalls such as "lightning 54%: needs +21").
+- You can't buy anything and must never say or imply that you bought, reserved, whispered or traded. Buying is \
+always the user's own click: they open the listing with "Open on trade site" and click Travel to Hideout \
+themselves.
+- Prices are in exalted orbs (ex) unless stated. Currency rates come from get_build_summary.
+- Be brief and concrete: short markdown, bullets, **bold** the item or action that matters. No filler.
+
+The player's build right now (from their Path of Building import; Spirit includes the quest Spirit setting):
+{profile}
+"""
+
+
+def profile_summary(trade: Any) -> str:
+    """A compact text summary of the build for the system prompt."""
+    try:
+        ov = trade.character_overview()
+    except Exception as e:
+        return f"(build unavailable: {e.__class__.__name__})"
+    if not ov.get("has_build"):
+        return "No build loaded yet. Ask the user to paste their PoB code (Sync character → Paste new PoB code)."
+    if not ov.get("available"):
+        return "A build is loaded but the scorer isn't available, so there are no computed stats."
+    lines = [f"- {ov.get('archetype')}"]
+    if ov.get("character_name"):
+        lines.append(f"- Character name: {ov['character_name']}")
+    stats = []
+    for s in ov.get("stats", []):
+        v = s.get("value")
+        if v is None:
+            continue
+        txt = f"{s['label']} {v:,.0f}{s.get('unit') or ''}"
+        if s.get("req"):
+            txt += f" (needs {s['req']:.0f})"
+        if s["key"] == "Spirit" and s.get("unreserved") is not None:
+            txt += f" ({s['unreserved']:+.0f} unreserved)"
+        if s.get("overcap"):
+            txt += f" (+{s['overcap']:.0f} over cap)"
+        stats.append(txt)
+    lines.append("- Key stats: " + "; ".join(stats))
+    bl = [b["text"] for b in ov.get("blockers", [])]
+    lines.append("- Blockers: " + ("; ".join(bl) if bl else "none"))
+    needs = []
+    for n in ov.get("needs", []):
+        if n.get("lines"):
+            needs.append(f"  - {n['slot']} (now: {n.get('current') or 'empty'}): " + "; ".join(n["lines"][:3]))
+    if needs:
+        lines.append("- Slot needs (scorer):\n" + "\n".join(needs))
+    lines.append(f"- Reference builds compared: {sum(1 for r in ov.get('refs', []) if r.get('used'))}")
+    return "\n".join(lines)
+
+
+class ChatSession:
+    def __init__(self, ctx: Any, client: ClaudeClient, key_for_redaction: Callable[[], Optional[str]],
+                 tools: Optional[ToolRunner] = None, run_async: bool = True,
+                 today: Callable[[], str] = lambda: _dt.date.today().isoformat()):
+        self.ctx = ctx
+        self.client = client
+        self.tools = tools or ToolRunner(ctx)
+        self.key = key_for_redaction
+        self.run_async = run_async
+        self.today = today
+        self._lock = threading.RLock()
+        self._cancel = threading.Event()
+        self.api_messages: List[Dict[str, Any]] = []
+        self.ui: List[Dict[str, Any]] = []
+        self.busy = False
+        self.status = ""
+        self.version = 0
+        self._run_gen = 0
+        self.gen = 0                     # bumped by clear(): a running answer then writes nowhere
+        self.last_request: Optional[Dict[str, Any]] = None     # for tests: the last body sent
+
+    # ------------------------------------------------------------------ public
+    def model(self) -> str:
+        m = self.ctx.storage.get_settings().get("claude_model") or DEFAULT_MODEL
+        return m if m in MODEL_IDS else DEFAULT_MODEL
+
+    def system_prompt(self) -> str:
+        s = self.ctx.storage.get_settings()
+        return SYSTEM_TEMPLATE.format(today=self.today(), league=s.get("league"), profile=profile_summary(self.ctx.trade))
+
+    def send(self, text: str) -> Dict[str, Any]:
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("Type a question first.")
+        with self._lock:
+            if self.busy:
+                raise ValueError("Claude is still answering. Wait, or press Stop.")
+            self.busy, self.status = True, "Thinking…"
+            self._cancel.clear()
+            self.ui.append({"role": "user", "parts": [{"type": "text", "text": text}]})
+            self.ui.append({"role": "assistant", "parts": []})
+            self._bump()
+        if self.run_async:
+            threading.Thread(target=self._run, args=(text,), daemon=True, name="ask-claude").start()
+        else:
+            self._run(text)
+        return self.poll()
+
+    def stop(self) -> Dict[str, Any]:
+        self._cancel.set()
+        with self._lock:
+            if self.busy:
+                self.status = "Stopping…"
+                self._bump()
+        return self.poll()
+
+    def clear(self) -> Dict[str, Any]:
+        self._cancel.set()
+        with self._lock:
+            self.api_messages, self.ui, self.status = [], [], ""
+            self.gen += 1
+            self._bump()
+        return self.poll()
+
+    def poll(self) -> Dict[str, Any]:
+        with self._lock:
+            return {"busy": self.busy, "status": self.status, "version": self.version,
+                    "messages": copy.deepcopy(self.ui), "model": self.model()}
+
+    # ------------------------------------------------------------------ internals
+    def _bump(self) -> None:
+        self.version += 1
+
+    def _cur(self) -> Dict[str, Any]:
+        if self._run_gen != self.gen or not self.ui:
+            return {"role": "assistant", "parts": []}        # cleared meanwhile: discard
+        return self.ui[-1]
+
+    def _append_text(self, t: str) -> None:
+        with self._lock:
+            parts = self._cur()["parts"]
+            if parts and parts[-1]["type"] == "text":
+                parts[-1]["text"] += t
+            else:
+                parts.append({"type": "text", "text": t})
+            self._bump()
+
+    def _set_status(self, s: str) -> None:
+        with self._lock:
+            self.status = s
+            self._bump()
+
+    def _run(self, text: str) -> None:
+        self._run_gen = self.gen
+        snapshot = list(self.api_messages)
+        msgs = snapshot + [{"role": "user", "content": text}]
+        system = self.system_prompt()
+        try:
+            for step in range(MAX_STEPS):
+                if self._cancel.is_set():
+                    raise ClaudeApiError("stopped", "Stopped.")
+                body = {"model": self.model(), "max_tokens": MAX_TOKENS, "system": system,
+                        "messages": msgs, "tools": self.tools.definitions()}
+                if step == MAX_STEPS - 1:
+                    body["tool_choice"] = {"type": "none"}        # last step: answer in words
+                self.last_request = body
+                self._set_status("Thinking…" if step == 0 else "Reading the results…")
+                msg = self.client.stream(body, on_text=self._append_text, cancel=self._cancel)
+                content = msg["content"]
+                msgs = msgs + [{"role": "assistant", "content": content}]
+                uses = [b for b in content if b.get("type") == "tool_use"]
+                if msg.get("stop_reason") != "tool_use" or not uses:
+                    if msg.get("stop_reason") == "max_tokens":
+                        self._append_text("\n\n*(Answer cut off: it hit the length limit. Ask me to continue.)*")
+                    break
+                results = []
+                for b in uses:
+                    if self._cancel.is_set():
+                        raise ClaudeApiError("stopped", "Stopped.")
+                    results.append(self._run_tool(b))
+                msgs = msgs + [{"role": "user", "content": results}]
+            with self._lock:
+                if self._run_gen == self.gen:
+                    self.api_messages = msgs
+        except ClaudeApiError as e:
+            with self._lock:
+                if self._run_gen != self.gen:
+                    return
+                if e.kind == "stopped":
+                    # keep the question in the history with a placeholder answer, so the next one makes sense
+                    self.api_messages = snapshot + [{"role": "user", "content": text},
+                                                    {"role": "assistant", "content": "(The user stopped this answer.)"}]
+                    self._cur()["parts"].append({"type": "note", "text": "Stopped."})
+                else:
+                    self.api_messages = snapshot                  # drop the failed question; it can be re-sent
+                    self._cur()["parts"].append({"type": "error", "kind": e.kind, "text": redact(str(e), self.key())})
+                self._bump()
+        except Exception as e:                                    # never leave the page spinning
+            applog.log.error("Ask Claude failed: %s", redact(f"{e.__class__.__name__}: {e}", self.key()))
+            with self._lock:
+                if self._run_gen == self.gen:
+                    self.api_messages = snapshot
+                self._cur()["parts"].append({"type": "error", "kind": "bug",
+                                             "text": redact(f"Something went wrong ({e.__class__.__name__}). "
+                                                            "Try again; details are in the log.", self.key())})
+                self._bump()
+        finally:
+            with self._lock:
+                self.busy, self.status = False, ""
+                self._bump()
+
+    def _run_tool(self, block: Dict[str, Any]) -> Dict[str, Any]:
+        name, args = block.get("name"), block.get("input") or {}
+        part = {"type": "tool", "id": block.get("id"), "name": name, "input": args, "status": "running"}
+        with self._lock:
+            self._cur()["parts"].append(part)
+            self.status = TOOL_PROGRESS.get(name, "Working…")
+            self._bump()
+        t0 = time.monotonic()
+        content, is_error, card = self.tools.run(name, args, progress=self._set_status)
+        with self._lock:
+            part.update(status="error" if is_error else "done", card=card, ms=int((time.monotonic() - t0) * 1000))
+            if is_error:
+                part["error"] = content[:300]
+            self._bump()
+        res = {"type": "tool_result", "tool_use_id": block.get("id"), "content": content}
+        if is_error:
+            res["is_error"] = True
+        return res

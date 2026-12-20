@@ -21,6 +21,15 @@ hidden = [m for m in collect_submodules("tradefinder_app") if not m.startswith("
 hidden += ["scorer"]
 if sys.platform == "win32":
     hidden += ["pynput.keyboard._win32", "pynput.mouse._win32"]
+# Ask Claude key storage: keyring finds its backends through entry points, so name them explicitly.
+try:
+    from PyInstaller.utils.hooks import copy_metadata
+    keyring_meta = copy_metadata("keyring")
+    hidden += ["keyring.backends.Windows", "keyring.backends.fail", "keyring.backends.chainer"]
+    if sys.platform == "win32":
+        hidden += ["win32ctypes.core", "win32ctypes.pywin32.win32cred"]
+except Exception:          # keyring not installed: the app falls back to DPAPI (assistant/keystore.py)
+    keyring_meta = []
 
 version_info = None
 if sys.platform == "win32":
@@ -47,7 +56,7 @@ a = Analysis(
         (str(SCORER / "bases.json"), "."),
         (str(HERE / "tradefinder_app" / "ui" / "web"), "tradefinder_app/ui/web"),
         (str(ICON), "tradefinder_app/ui"),            # window icon (paths.app_icon)
-    ],
+    ] + keyring_meta,
     hiddenimports=hidden,
     excludes=["tradefinder_app.demo", "tkinter", "unittest", "pydoc_data"],
     noarchive=False,

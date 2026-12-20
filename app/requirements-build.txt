@@ -3,4 +3,5 @@
 pywebview==6.2.1
 pythonnet==3.2.1       # pywebview's WebView2 backend on Windows (installed automatically there)
 pynput==1.8.2
+keyring==25.7.0        # Ask Claude key storage (Windows Credential Manager); pulls pywin32-ctypes on Windows
 pyinstaller==6.22.3

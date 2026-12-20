@@ -56,10 +56,13 @@ def self_test(out: str) -> int:
                       "has_build": (st.get("data") or {}).get("has_build"),
                       "scorer": ctx.scorer.status(), "web_ui": (web / "index.html").is_file(),
                       "refs_seeded": sorted(p.name for p in (Path(d) / "refs").glob("*")) if (Path(d) / "refs").exists() else []}
+            report["claude_key_store"] = ctx.keys.backend          # Credential Manager expected on Windows
+            report["claude_has_key"] = ctx.keys.status()["has_key"]
             gui_ok = True
             if os.name == "nt":       # the Windows-only GUI pieces must be inside the bundle too
                 import importlib
-                for mod in ("webview", "pynput.keyboard", "tradefinder_app.pricecheck.winhook", "tradefinder_app.ui.gui"):
+                for mod in ("webview", "pynput.keyboard", "tradefinder_app.pricecheck.winhook", "tradefinder_app.ui.gui",
+                            "keyring", "tradefinder_app.ui.winstyle"):
                     try:
                         importlib.import_module(mod)
                         report.setdefault("imports", {})[mod] = "ok"
@@ -72,7 +75,8 @@ def self_test(out: str) -> int:
                 except Exception as e:
                     report["winforms"] = repr(e)
             report["ok"] = bool(st.get("ok") and report["web_ui"] and report["scorer"].get("available")
-                                and report["has_build"] is False and not report["refs_seeded"] and gui_ok)
+                                and report["has_build"] is False and not report["refs_seeded"] and gui_ok
+                                and (os.name != "nt" or "Credential Manager" in report["claude_key_store"]))
     except Exception as e:  # report, don't crash: CI prints the file
         import traceback
         report["error"] = f"{e}\n{traceback.format_exc()}"

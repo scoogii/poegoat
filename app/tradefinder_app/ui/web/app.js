@@ -49,7 +49,7 @@ function toast(title, msg = '', type = 'info', ms = 5000, key = null){
 
 /* ---------------------------------------------------------------- state */
 const S = { state: null, character: null, page: 'character', results: null, open: new Set(), job: null, lastWaitToast: 0 };
-const TITLES = {character: 'Character', trade: 'Trade Finder', prices: 'Price Check', settings: 'Settings'};
+const TITLES = {character: 'Character', trade: 'Trade Finder', prices: 'Price Check', claude: 'Ask Claude', settings: 'Settings'};
 
 async function loadState(){
   S.state = await backend.call('get_state');
@@ -97,7 +97,7 @@ function go(page){
   $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.page === page));
   $('#page-title').textContent = TITLES[page];
   if (location.hash !== '#' + page) history.replaceState(null, '', '#' + page);
-  ({character: renderCharacter, trade: renderTradeIfNeeded, prices: renderPrices, settings: renderSettings})[page]();
+  ({character: renderCharacter, trade: renderTradeIfNeeded, prices: renderPrices, claude: renderClaude, settings: renderSettings})[page]();
 }
 window.addEventListener('hashchange', () => go(location.hash.slice(1)));
 
@@ -419,6 +419,158 @@ async function renderPrices(){
 async function renderPricesHistoryOnly(){ const keep = $('#pc-text').value, out = $('#pc-out').innerHTML; await renderPrices(); $('#pc-text').value = keep; $('#pc-out').innerHTML = out; }
 function tipHtml(r){ return `<div class="pc-tip k-${esc(r.kind)}"><div class="t">${esc(r.title)}</div>${(r.lines || []).map(l => `<div class="l">${esc(l)}</div>`).join('')}${r.footer ? `<div class="f">${esc(r.footer)}</div>` : ''}</div>`; }
 
+/* ---------------------------------------------------------------- tiny safe markdown */
+// Escapes ALL HTML first, then adds a small set of tags. Links render only for https:// URLs and
+// open through the backend (trade-site links) or as plain text otherwise. No external assets.
+function md(src){
+  const blocks = String(src ?? '').replace(/\r\n/g, '\n').split(/```/);
+  return blocks.map((b, i) => i % 2 ? `<pre><code>${esc(b.replace(/^[a-z]*\n/, ''))}</code></pre>` : mdBlocks(b)).join('');
+}
+function mdInline(t){
+  let h = esc(t);
+  h = h.replace(/`([^`]+)`/g, '<code>$1</code>');
+  h = h.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
+  h = h.replace(/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g, (m, txt, url) => /^https:\/\/www\.pathofexile\.com\/trade2\//.test(url.replace(/&amp;/g, '&'))
+    ? `<a href="#" data-trade-url="${url}">${txt}</a>` : `${txt} <span class="dim">(${url})</span>`);
+  return h;
+}
+function mdBlocks(text){
+  const out = []; let list = null;
+  const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  for (const raw of text.split('\n')) {
+    const line = raw.trimEnd();
+    let m;
+    if (!line.trim()) { close(); continue; }
+    if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { close(); out.push(`<h${Math.min(6, m[1].length + 2)}>${mdInline(m[2])}</h${Math.min(6, m[1].length + 2)}>`); continue; }
+    if ((m = line.match(/^\s*[-*•]\s+(.*)$/))) { if (list !== 'ul') { close(); out.push('<ul>'); list = 'ul'; } out.push(`<li>${mdInline(m[1])}</li>`); continue; }
+    if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) { if (list !== 'ol') { close(); out.push('<ol>'); list = 'ol'; } out.push(`<li>${mdInline(m[1])}</li>`); continue; }
+    close(); out.push(`<p>${mdInline(line)}</p>`);
+  }
+  close(); return out.join('');
+}
+
+/* ---------------------------------------------------------------- Ask Claude */
+const SUGGESTED = ['What should I upgrade next?', 'Find a belt that fixes my chaos res under 100 ex', 'Why am I dying at T15?'];
+const TOOL_LABEL = {search_trade: 'Searched trade', simulate_plan: 'Simulated plan', price_check: 'Checked poe.ninja', get_build_summary: 'Read your build',
+  get_slot_needs: 'Read slot needs', make_trade_link: 'Built a trade link'};
+S.chat = {version: -1, data: null, timer: null};
+function claudeKeyForm(){
+  const c = S.state.claude || {};
+  const models = (c.models || []).map(m => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.label)} · ${esc(m.note)}</option>`).join('');
+  return `<p class="fine" style="margin-top:0">Ask Claude uses <b>your own</b> Claude API key: create one at <b>console.anthropic.com</b> → API keys. Usage is billed to your Anthropic account by Anthropic (PoeGoat adds nothing). The key is stored in Windows Credential Manager, is sent only to api.anthropic.com, and is never shown again.</p>
+    <label class="field"><span class="label">Claude API key</span>
+      <div class="input-row"><input type="password" class="ck-key" autocomplete="off" spellcheck="false" placeholder="${c.has_key ? esc(c.masked) + ' (saved) · paste a new key to replace it' : 'sk-ant-…'}">
+        <button class="btn btn-ghost ck-test" type="button">Test</button><button class="btn btn-gold ck-save" type="button">Save</button></div>
+      <span class="field-note ck-note">${c.has_key ? `Saved: <b>${esc(c.masked)}</b> in ${esc(c.backend)}.` : 'No key saved.'}</span></label>
+    <div class="grid2"><label class="field"><span class="label">Model</span><select class="ck-model">${models}</select></label>
+      <div class="field" style="align-self:end">${c.has_key ? '<button class="btn btn-ghost btn-danger ck-remove" type="button">Remove key</button>' : ''}</div></div>`;
+}
+function wireClaudeKeyForm(root){
+  if (!root) return;
+  const note = root.querySelector('.ck-note'), keyIn = root.querySelector('.ck-key');
+  const say = (html, cls = '') => { note.className = 'field-note ck-note ' + cls; note.innerHTML = html; };
+  const refresh = async st => { S.state.claude = st; if (S.page === 'claude') renderClaude(); else { root.innerHTML = (root.querySelector('.panel-head') ? root.querySelector('.panel-head').outerHTML : '') + claudeKeyForm(); wireClaudeKeyForm(root); } };
+  root.querySelector('.ck-test').onclick = async e => { e.target.disabled = true; say('Testing with Anthropic…');
+    try { const r = await backend.call('claude_test', {key: keyIn.value.trim() || null, model: root.querySelector('.ck-model').value}); say(`Works: ${esc(r.masked || '')} can use <b>${esc(r.model)}</b>.`, 'v-ok'); }
+    catch (err) { say(esc(err.message), 'v-bad'); } finally { e.target.disabled = false; } };
+  root.querySelector('.ck-save').onclick = async e => { if (!keyIn.value.trim()) { say('Paste your key first.', 'v-warn'); return; } e.target.disabled = true; say('Checking the key with Anthropic…');
+    try { const st = await backend.call('claude_save_key', {key: keyIn.value.trim(), model: root.querySelector('.ck-model').value}); keyIn.value = '';
+      toast('Claude API key saved', `${st.masked} in ${st.saved_to}`, 'ok', 4000); if (st.warning) toast('Key saved', st.warning, 'warn', 8000); refresh(st); }
+    catch (err) { say(esc(err.message), 'v-bad'); } finally { e.target.disabled = false; } };
+  root.querySelector('.ck-model').onchange = async e => { try { S.state.claude = await backend.call('claude_set_model', {model: e.target.value}); toast('Model changed', e.target.selectedOptions[0].textContent, 'ok', 2500); } catch (err) { toast('Could not change model', err.message, 'error'); } };
+  const rm = root.querySelector('.ck-remove');
+  if (rm) rm.onclick = async () => { if (!confirm('Remove the Claude API key from this PC?')) return; refresh(await backend.call('claude_remove_key')); toast('Key removed', '', 'ok', 2500); };
+}
+async function renderClaude(){
+  const el = $('#page-claude'), c = S.state.claude || {};
+  if (!c.has_key) {
+    el.innerHTML = `<div class="claude-setup panel"><div class="claude-setup-head"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8.5 9.5h7M8.5 12.5h4.5"/></svg>
+      <div><h2>Ask Claude about your build</h2><p class="muted">Claude reads your build, searches the trade site through your signed-in window, checks every plan against your caps, attributes and Spirit, and explains what to buy. You always click buy yourself.</p></div></div>
+      <ol class="setup-steps"><li>Open <b>console.anthropic.com</b>, sign in and create an API key.</li><li>Paste it below and click <b>Save</b>. PoeGoat tests it first.</li><li>Ask away. Usage is billed by Anthropic to your account.</li></ol>
+      <div id="claude-setup-form">${claudeKeyForm()}</div></div>`;
+    wireClaudeKeyForm($('#claude-setup-form')); return;
+  }
+  if (!$('#chat-log', el)) {
+    el.innerHTML = `<div class="chat">
+      <div class="chat-head"><span class="dim">Model</span><select id="chat-model" class="w-auto">${(c.models || []).map(m => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>
+        <span class="dim chat-key">key ${esc(c.masked || '')}</span><span style="flex:1"></span>
+        <button class="btn btn-sm btn-ghost" id="chat-clear">Clear chat</button></div>
+      <div class="chat-log" id="chat-log" aria-live="polite"></div>
+      <div class="chat-suggest" id="chat-suggest">${SUGGESTED.map(q => `<button class="btn btn-sm btn-ghost" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+      <form class="chat-input" id="chat-form" autocomplete="off"><textarea id="chat-text" rows="2" placeholder="Ask about your build, an upgrade, or a price… (Enter to send, Shift+Enter for a new line)"></textarea>
+        <button class="btn btn-gold" id="chat-send" type="submit">Send</button><button class="btn btn-danger" id="chat-stop" type="button" hidden>Stop</button></form>
+      <div class="fine chat-fine">Claude can be wrong. It never buys anything: buying is your click on the trade site. Conversation is kept in memory only until PoeGoat closes.</div></div>`;
+    $('#chat-form').onsubmit = e => { e.preventDefault(); chatSend($('#chat-text').value); };
+    $('#chat-text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); chatSend($('#chat-text').value); } };
+    $('#chat-stop').onclick = async () => { renderChat(await backend.call('chat_stop')); };
+    $('#chat-clear').onclick = async () => { S.chat.version = -1; renderChat(await backend.call('chat_clear')); };
+    $('#chat-model').onchange = async e => { S.state.claude = await backend.call('claude_set_model', {model: e.target.value}); };
+    $$('[data-q]', el).forEach(b => b.onclick = () => chatSend(b.dataset.q));
+    $('#chat-log').addEventListener('click', chatClick);
+  }
+  S.chat.version = -1; renderChat(await backend.call('chat_poll'));
+}
+async function chatSend(text){
+  text = String(text || '').trim(); if (!text) return;
+  try { $('#chat-text').value = ''; renderChat(await backend.call('chat_send', {text})); }
+  catch (e) { toast('Could not send', e.message, 'error'); $('#chat-text').value = text; }
+}
+function chatPollSoon(){ clearTimeout(S.chat.timer); S.chat.timer = setTimeout(async () => { if (S.page !== 'claude') return; try { renderChat(await backend.call('chat_poll')); } catch (_) { chatPollSoon(); } }, 160); }
+function renderChat(d){
+  S.chat.data = d; const log = $('#chat-log'); if (!log) return;
+  $('#chat-send').hidden = d.busy; $('#chat-stop').hidden = !d.busy; $('#chat-suggest').hidden = d.messages.length > 0;
+  if (d.version !== S.chat.version) {
+    S.chat.version = d.version;
+    const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+    log.innerHTML = d.messages.length ? d.messages.map((m, i) => chatMsg(m, d.busy && i === d.messages.length - 1, d.status)).join('')
+      : `<div class="chat-empty"><h3>Ask about your build</h3><p class="muted">Claude knows your PoB build, blockers and slot needs. Try one of these:</p></div>`;
+    if (stick || d.busy) log.scrollTop = log.scrollHeight;
+  }
+  if (d.busy) chatPollSoon();
+}
+function chatMsg(m, live, status){
+  if (m.role === 'user') return `<div class="msg user"><div class="bubble">${esc(m.parts.map(p => p.text).join('\n'))}</div></div>`;
+  const parts = m.parts.map(p => p.type === 'text' ? `<div class="md">${md(p.text)}</div>` : p.type === 'tool' ? toolPart(p)
+    : p.type === 'error' ? `<div class="chat-error">${esc(p.text)}</div>` : `<div class="chat-note">${esc(p.text)}</div>`).join('');
+  const st = live ? `<div class="chat-status"><div class="spinner"></div>${esc(status || 'Thinking…')}</div>` : '';
+  return `<div class="msg assistant"><div class="avatar" aria-hidden="true">C</div><div class="bubble">${parts}${st}</div></div>`;
+}
+function toolArgs(p){
+  const a = p.input || {};
+  if (p.name === 'search_trade') return `${a.slot || ''} ${Object.entries(a.stats || {}).map(([k, v]) => `${k.replace(/_/g, ' ')} ${v}+`).join(', ')}${a.max_price_ex ? ` · ≤ ${a.max_price_ex} ex` : ''}`;
+  if (p.name === 'simulate_plan') return `${(a.changes || []).length} change${(a.changes || []).length === 1 ? '' : 's'}`;
+  if (p.name === 'price_check') return a.item_name || '';
+  if (p.name === 'get_slot_needs') return a.slot || '';
+  return '';
+}
+function toolPart(p){
+  const icon = p.status === 'running' ? '<div class="spinner"></div>' : p.status === 'error' ? '<span class="t-ic bad">!</span>' : '<span class="t-ic ok">✓</span>';
+  let card = '';
+  if (p.card && p.card.type === 'listings') card = `<div class="tool-card"><div class="tc-head">${esc(p.card.title)}</div>${p.card.rows.map(chatRow).join('')}</div>`;
+  if (p.card && p.card.type === 'plan') card = planCard(p.card);
+  if (p.card && p.card.type === 'link') card = `<div class="tool-card"><button class="btn btn-sm" data-trade-url="${esc(p.card.link)}">Open search on trade site</button></div>`;
+  return `<div class="tool ${p.status}"><div class="tool-line">${icon}<b>${esc(TOOL_LABEL[p.name] || p.name)}</b><span class="dim">${esc(toolArgs(p))}</span>${p.status === 'error' ? `<span class="v-bad">${esc(toolErr(p.error))}</span>` : ''}</div>${card}</div>`;
+}
+function toolErr(e){ try { const j = JSON.parse(e); return j.message || j.error || e; } catch (_) { return e || ''; } }
+function chatRow(x){
+  const price = x.price_amount != null ? `<b>${fmt(x.price_amount, 2)}</b> ${esc(x.price_currency)}${x.price_ex != null && x.price_currency !== 'exalted' ? ` <span class="eq">≈ ${fmt(x.price_ex, 0)} ex</span>` : ''}` : '—';
+  return `<div class="chat-row"><div class="score ${scoreClass(x.score)} score-sm" title="${esc(x.verdict || 'not scored')}"><b>${x.score == null ? '–' : x.score.toFixed(1)}</b></div>
+    <div class="cr-main"><div class="item-name">${esc(x.name || x.base)}</div><div class="verdict ${x.fails && x.fails.length ? 'fail' : ''}">${esc(x.summary)}</div></div>
+    <div class="price">${price}</div><button class="btn btn-sm" data-trade-url="${esc(x.open_link)}" title="Opens this listing's search. You click Travel to Hideout yourself.">Open on trade site</button></div>`;
+}
+function planCard(c){
+  const sh = c.sheet || {}, row = (k, label, unit) => { const v = sh[k]; if (!v) return ''; const lim = v.cap ?? v.required ?? v.reserved; const bad = lim != null && v.after < lim - 0.5;
+    return `<tr><td>${label}</td><td>${fmt(v.before)}${unit}</td><td class="${bad ? 'v-bad' : v.after > v.before ? 'v-ok' : ''}">${fmt(v.after)}${unit}${lim != null ? ` <span class="dim">/ ${fmt(lim)}</span>` : ''}</td></tr>`; };
+  return `<div class="tool-card plan-card"><div class="tc-head"><div class="score ${scoreClass(c.score)} score-sm"><b>${c.score.toFixed(1)}</b></div>
+      ${c.ok ? '<span class="tag tag-ok">caps &amp; requirements OK</span>' : '<span class="tag tag-bad">violations</span>'}<span class="dim">${esc((c.changes || []).map(x => x.label).join(' + '))}</span></div>
+    <table class="stat-table mini"><tbody>${row('fire_res', 'Fire res', '%')}${row('cold_res', 'Cold res', '%')}${row('light_res', 'Lightning res', '%')}${row('chaos_res', 'Chaos res', '%')}${row('str', 'Str', '')}${row('dex', 'Dex', '')}${row('int', 'Int', '')}${row('spirit', 'Spirit', '')}${row('life', 'Life', '')}</tbody></table>
+    ${(c.violations || []).filter(v => v.new || v.worse).map(v => `<div class="v-bad" style="font-size:12.5px">⚠ ${esc(v.text)}</div>`).join('')}</div>`;
+}
+async function chatClick(e){
+  const a = e.target.closest('[data-trade-url]'); if (!a) return; e.preventDefault();
+  try { toast(await backend.call('open_link', {url: a.dataset.tradeUrl.replace(/&amp;/g, '&')}), 'Click Travel to Hideout there yourself.', 'ok', 3500); } catch (err) { toast('Could not open', err.message, 'error'); }
+}
+
 /* ---------------------------------------------------------------- settings */
 function renderSettings(){
   const s = S.state.settings, el = $('#page-settings');
@@ -454,6 +606,8 @@ function renderSettings(){
       <div class="input-row" style="margin:6px 0 10px"><button class="btn btn-ghost btn-sm" type="button" id="btn-diag">Copy diagnostics</button>
         <button class="btn btn-ghost btn-sm" type="button" id="btn-logs">Open logs folder</button></div>
       <p class="fine">The app never sees or stores your password and never reads cookies. Your PoB code, searches and price history stay in a local SQLite file. The trade API is unofficial: the app searches only when you click, at a human pace.</p></div>
+    <div class="panel" id="claude-settings"><div class="panel-head"><h2>Ask Claude</h2><span class="tag tag-muted">optional</span></div>
+      ${claudeKeyForm()}</div>
     <div class="panel"><div class="panel-head"><h2>Build</h2></div>
       <div class="grid2">${f('s-quest-spirit', 'Quest Spirit (added to PoB)', `<input id="s-quest-spirit" type="number" min="0" max="500" step="1" value="${esc(s.quest_spirit)}">`, 'Path of Building exports often miss the Spirit from campaign quests (1.0: +30, +30, +40 = 100). It is added before blockers and scores. Set 0 if your PoB already counts it.')}
       <div></div></div>
@@ -471,6 +625,7 @@ function renderSettings(){
   $('#s-char').oninput = charCheck; charCheck();
   $('#btn-leagues').onclick = async () => { try { const l = await backend.call('load_leagues'); toast('Leagues on the trade site', l.map(x => x.id).join(' · '), 'info', 8000); } catch (e) { toast('Could not load leagues', e.message, 'error'); } };
   $('#btn-save-settings').onclick = saveSettings;
+  wireClaudeKeyForm($('#claude-settings'));
   $('#btn-diag').onclick = async () => { try { copy(await backend.call('diagnostics'), 'Diagnostics copied: paste them into your bug report'); } catch (e) { toast('Could not collect diagnostics', e.message, 'error'); } };
   $('#btn-logs').onclick = async () => { try { toast(await backend.call('open_logs'), '', 'info', 4000); } catch (e) { toast('Could not open logs', e.message, 'error'); } };
   $('#btn-update-check').onclick = () => checkUpdates(true);
@@ -585,7 +740,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 /* ---------------------------------------------------------------- boot */
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') $$('.modal-backdrop').forEach(m => { if (!m.hidden) closeModal(m); });
-  if (e.altKey && ['1','2','3','4'].includes(e.key)) { e.preventDefault(); go(['character','trade','prices','settings'][+e.key - 1]); }
+  if (e.altKey && ['1','2','3','4','5'].includes(e.key)) { e.preventDefault(); go(['character','trade','prices','claude','settings'][+e.key - 1]); }
   if (e.ctrlKey && e.key.toLowerCase() === 'r') { e.preventDefault(); openSync(); }
   if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); go('trade'); $('#req-text').focus(); }
 });

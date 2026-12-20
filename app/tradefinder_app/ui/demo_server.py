@@ -165,11 +165,18 @@ DEMO_CHECKS = [
 ]
 
 
-def build_demo_context(data_dir: Path):
+DEMO_CLAUDE_KEY = "sk-ant-demo-not-a-real-key-0000wxyz"
+
+
+def build_demo_context(data_dir: Path, claude: bool = True):
+    from ..assistant.keystore import MemoryKeyStore
+    from ..demo.fake_anthropic import FakeAnthropic, demo_conversation
     scorer = ScorerAdapter()
     ctx = build_context(DemoTransport(parse_lines=scorer.mod_parser()), data_dir, demo=True, scorer=scorer,
                         ninja_fetcher=NinjaFetcher(demo_ninja_opener()),
-                        intervals={"search": 1.0, "fetch": 0.6, "data": 0.5})
+                        intervals={"search": 1.0, "fetch": 0.6, "data": 0.5},
+                        keystore=MemoryKeyStore(DEMO_CLAUDE_KEY if claude else None),
+                        claude_opener=FakeAnthropic(demo_conversation))
     # Demo only: show the sample reference builds that ship with the scorer (scorer/refs).
     if scorer.mod is not None and getattr(scorer.mod, "__file__", None):
         scorer.configure_refs(Path(data_dir) / "refs", seed_from=Path(scorer.mod.__file__).resolve().parent / "refs")
