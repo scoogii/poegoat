@@ -214,7 +214,15 @@ class TradeFinderService:
     def update_settings(self, values: Dict[str, Any]) -> Dict[str, Any]:
         if "max_results" in values:
             values["max_results"] = max(1, min(int(values["max_results"]), HARD_MAX_RESULTS))
+        if "quest_spirit" in values:
+            try:
+                values["quest_spirit"] = max(0, min(500, int(float(values["quest_spirit"] or 0))))
+            except (TypeError, ValueError):
+                values.pop("quest_spirit")
+        before = self.storage.get_settings()
         s = self.storage.set_settings(values)
+        if before.get("quest_spirit") != s.get("quest_spirit"):
+            self._profile = None                       # blockers and scores use the adjusted Spirit
         self._apply_rates()
         return s
 
@@ -234,7 +242,7 @@ class TradeFinderService:
         summary = pob.summarise(xml, self.scorer.describe_profile(profile)).to_dict()
         self.storage.save_build(normal, summary)
         self.storage.set_settings({"last_synced": time.time(), "last_sync_source": "pob", "account_items": None})
-        self._profile = profile
+        self._profile = None                        # profile() adds quest Spirit etc.
         if record_snapshot:
             self._record_snapshot("pob", None)
         return summary
@@ -251,6 +259,8 @@ class TradeFinderService:
             s = self.settings()
             if prof is not None and s.get("last_sync_source") == "account" and s.get("account_items"):
                 prof = self.scorer.overlay_items(prof, s["account_items"])
+            if prof is not None:
+                prof = self.scorer.with_spirit_bonus(prof, s.get("quest_spirit") or 0)
             self._profile = prof
         return self._profile
 
@@ -268,9 +278,13 @@ class TradeFinderService:
         b = self.storage.active_build()
         prof = self.profile()
         ov = self.scorer.overview(prof) if prof is not None else {"available": False}
+        name = (s.get("character_name") or "").strip()
         ov.update({"build": (b or {}).get("summary"), "has_build": b is not None,
                    "last_synced": s.get("last_synced"), "source": s.get("last_sync_source"),
-                   "character_name": s.get("character_name") or None,
+                   # PoB has no character name: show one only if the user (or account sync) gave a real one
+                   "character_name": name if name and not charsync.looks_like_class_name(name) else None,
+                   "character_name_warning": charsync.class_name_warning(name),
+                   "quest_spirit": s.get("quest_spirit") or 0,
                    "stats_note": ("Gear synced from your account; DPS, EHP, resists and attributes are from your "
                                   "last PoB import." if s.get("last_sync_source") == "account" else
                                   "All numbers from your PoB import."),

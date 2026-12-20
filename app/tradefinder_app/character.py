@@ -101,3 +101,37 @@ def fetch_account_items(transport, account: Optional[str], character: Optional[s
     if not items:
         raise CharacterSyncError(f"No equipped items returned for {name}")
     return {"characters": chars, "character": name, "items": items, "meta": character_meta(data)}
+
+
+# ---------------------------------------------------------------------------- input sanity checks
+# PoE2 classes and ascendancies (1.0). Used only to catch a common mistake: typing the class into
+# the "Character name" field (PoB exports have no character name, only the class).
+CLASS_NAMES = [
+    "Warrior", "Ranger", "Witch", "Sorceress", "Mercenary", "Monk", "Huntress", "Druid",
+    "Marauder", "Duelist", "Shadow", "Templar",
+    "Titan", "Warbringer", "Smith of Kitava", "Deadeye", "Pathfinder", "Infernalist", "Blood Mage", "Lich",
+    "Abyssal Lich", "Stormweaver", "Chronomancer", "Disciple of Varashta", "Witchhunter", "Gemling Legionnaire",
+    "Tactician", "Invoker", "Acolyte of Chayula", "Amazon", "Ritualist", "Shaman", "Oracle",
+]
+_CLASS_NORM = {"".join(ch for ch in c.lower() if ch.isalnum()): c for c in CLASS_NAMES}
+
+
+def looks_like_class_name(name: Optional[str]) -> Optional[str]:
+    """The class/ascendancy `name` matches, or None. 'Gemling Legionnaire', 'gemling', 'Mercenary' -> match."""
+    n = "".join(ch for ch in (name or "").lower() if ch.isalnum())
+    if not n:
+        return None
+    if n in _CLASS_NORM:
+        return _CLASS_NORM[n]
+    for k, c in _CLASS_NORM.items():
+        if len(n) >= 5 and " " in c and k.startswith(n):        # "gemling" -> Gemling Legionnaire
+            return c
+    return None
+
+
+def class_name_warning(name: Optional[str]) -> Optional[str]:
+    c = looks_like_class_name(name)
+    if not c:
+        return None
+    return (f"\"{name}\" looks like a class, not a character name. Use the name you picked when you created "
+            f"the character (shown on the character select screen), e.g. MyCharacter.")

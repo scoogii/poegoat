@@ -246,7 +246,13 @@ def _blockers(p) -> List[Dict[str, str]]:
     if short:
         out.append({"id": "attr_short", "level": "bad", "text": "Attributes below requirements: " + ", ".join(short)})
     if "SpiritUnreserved" in p.stats and s("SpiritUnreserved") < 0:
-        out.append({"id": "spirit_over", "level": "bad", "text": f"Spirit over-reserved by {-s('SpiritUnreserved'):.0f}"})
+        bonus = getattr(p, "spirit_bonus", None) or 0
+        out.append({"id": "spirit_over", "level": "bad",
+                    "text": f"Spirit over-reserved by {-s('SpiritUnreserved'):.0f}"
+                            + (f" (incl. +{bonus:.0f} quest Spirit)" if bonus else ""),
+                    "hint": "Spirit looks wrong? PoB exports often miss quest Spirit. Check "
+                            "\"Quest Spirit (added to PoB)\" in Settings.",
+                    "action": "settings:s-quest-spirit"})
     if s("ManaPerSecondCost") > 0 and s("ManaPerSecondCost") > s("ManaRegenRecovery") + s("ManaLeechRate", 0):
         out.append({"id": "mana_sustain", "level": "warn",
                     "text": f"Mana cost {s('ManaPerSecondCost'):.0f}/s vs regen {s('ManaRegenRecovery'):.0f}/s"})
@@ -305,6 +311,7 @@ def _overview(self, profile: Any) -> Dict[str, Any]:
             row["req"] = p.s("Req" + key) or None
         if key == "Spirit":
             row["unreserved"] = p.s("SpiritUnreserved") if "SpiritUnreserved" in p.stats else None
+            row["bonus"] = getattr(p, "spirit_bonus", None) or 0
         if key.endswith("Resist") and key != "ChaosResist":
             row["overcap"] = p.s(key + "OverCap") or 0
         stats.append(row)
@@ -358,6 +365,21 @@ def _snapshot(self, profile: Any) -> Dict[str, Any]:
             "stats": dict(p.stats), "items": {s: {"label": it.label, "stats": it.stats} for s, it in p.slots.items()}}
 
 
+def _with_spirit_bonus(self, profile: Any, bonus: float) -> Any:
+    """Profile with quest Spirit added (Settings → "Quest Spirit (added to PoB)"). Applied before
+    blockers and scoring, so the scorer's spirit hard-fail uses the adjusted value."""
+    if self.mode != "internal" or not profile:
+        return profile
+    fn = getattr(self.mod, "apply_spirit_bonus", None)
+    if callable(fn):
+        return {**profile, "p": fn(profile["p"], float(bonus or 0))}
+    cfg = getattr(self.mod, "CONFIG", None)            # older scorer.py: global setting only
+    if isinstance(cfg, dict):
+        cfg["spirit_not_in_pob"] = float(bonus or 0)
+    return profile
+
+
+ScorerAdapter.with_spirit_bonus = _with_spirit_bonus
 ScorerAdapter.configure_refs = _configure_refs
 ScorerAdapter.overlay_items = _overlay_items
 ScorerAdapter.overview = _overview

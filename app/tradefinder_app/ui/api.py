@@ -16,7 +16,7 @@ from typing import Any, Dict
 import webbrowser
 
 from .. import GITHUB_REPO, __version__, applog, pob
-from ..character import CharacterSyncError
+from ..character import CLASS_NAMES, CharacterSyncError, class_name_warning
 from ..context import AppContext
 from ..pricecheck.parser import parse_item
 from ..trade.client import TradeApiError
@@ -59,7 +59,7 @@ class Api:
         return {"version": __version__, "demo": c.demo, "settings": s, "slots": slots_for_ui(), "stats": stats_for_ui(),
                 "build": (b or {}).get("summary"), "has_build": b is not None, "scorer": c.scorer.status(),
                 "signin": c.shell.signin_status() if c.shell else {"open": False},
-                "prices": c.prices.status(), "now": time.time()}
+                "prices": c.prices.status(), "now": time.time(), "class_names": CLASS_NAMES}
 
     def _m_save_settings(self, values: Dict[str, Any]) -> Dict[str, Any]:
         c = self._ctx
@@ -72,6 +72,9 @@ class Api:
         if before.get("pricecheck_league") != s.get("pricecheck_league"):
             c.prices.refresh_soon()
         s.pop("account_items", None)
+        warn = class_name_warning(s.get("character_name"))
+        if warn:
+            s["_warning"] = warn
         return s
 
     # ------------------------------------------------------------------ character

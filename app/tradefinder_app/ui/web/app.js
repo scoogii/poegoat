@@ -7,6 +7,11 @@ const fmt = (n, d = 0) => n == null || isNaN(n) ? '—' : Number(n).toLocaleStri
 function ago(ts){ if(!ts) return 'never'; const s = Math.max(0, Date.now()/1000 - ts);
   if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s/60) + ' min ago';
   if (s < 86400) return Math.floor(s/3600) + ' h ago'; return Math.floor(s/86400) + ' d ago'; }
+function classWarning(name){
+  const n = String(name || '').toLowerCase().replace(/[^a-z0-9]/g, ''); if (!n || !S.state) return '';
+  const hit = (S.state.class_names || []).find(c => { const k = c.toLowerCase().replace(/[^a-z0-9]/g, ''); return k === n || (n.length >= 5 && c.includes(' ') && k.startsWith(n)); });
+  return hit ? `"${name}" looks like a class (${hit}), not a character name. Use the name from the character select screen, e.g. MyCharacter.` : '';
+}
 function clock(ts){ return new Date(ts*1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); }
 
 /* ---------------------------------------------------------------- backend */
@@ -107,7 +112,8 @@ async function renderCharacter(force){
   }
   if (!c.available) { el.innerHTML = errorCard('Scorer unavailable', (c.scorer && c.scorer.error) || 'The scorer could not be loaded; trade results will be sorted by price.'); return; }
   const srcTag = c.source === 'account' ? `<span class="tag tag-warn">gear from account</span>` : `<span class="tag tag-ok">PoB import</span>`;
-  const statsRows = c.stats.filter(s => s.value != null).map(s => statRow(s)).join('');
+  const nRefs = (c.refs || []).filter(r => r.used).length;
+  const statsRows = c.stats.filter(s => s.value != null).map(s => statRow(s, nRefs > 0)).join('');
   const needs = c.needs.filter(n => n.current || n.lines.length).map(n => `
     <div class="need"><div class="need-head"><b>${esc(n.slot)}</b>${n.lines.some(l => /keep the cap/.test(l)) ? '<span class="tag tag-muted">res-critical</span>' : ''}</div>
       <div class="cur">${esc(n.current || 'empty')}</div>
@@ -117,40 +123,49 @@ async function renderCharacter(force){
       <span class="sim ${r.used ? '' : 'dim'}" title="similarity to your build">${r.similarity.toFixed(2)}${r.used ? '' : ' · unused'}</span>
       <button class="btn btn-sm btn-ghost btn-danger" data-delref="${esc(r.name)}" aria-label="Remove ${esc(r.name)}">Remove</button></div>`).join('') || '<div class="muted">No reference builds yet.</div>';
   const snaps = (c.snapshots || []).slice(0, 6).map(s => `<div><span>${esc(s.source === 'account' ? 'Account sync' : 'PoB import')}${s.character ? ' · ' + esc(s.character) : ''}</span><span>${ago(s.created_at)}</span></div>`).join('');
+  // PoB exports have no character name: show the class once, plus a real character name if we know one.
+  const title = c.ascendancy && c.ascendancy !== '?' ? c.ascendancy : c.class;
+  const name = c.character_name && ![c.class, c.ascendancy].some(x => x && x.toLowerCase() === c.character_name.toLowerCase()) ? c.character_name : null;
+  const refsPrompt = nRefs ? '' : `<div class="refs-prompt"><div><b>Compare with builds like yours.</b> On poe.ninja (PoE2 builds) filter your ascendancy and main skill, open a character and click <b>Copy PoB code</b>; paste 10–20 of them here.</div>
+      <button class="btn btn-sm btn-gold" onclick="openModal('#refs-modal')">Add reference builds</button></div>`;
   el.innerHTML = `
   <div class="grid">
     <div class="panel hero">
-      <div><div class="hero-title"><span class="lvl">${c.level}</span><div><h2>${esc(c.ascendancy)}${c.character_name ? ` <span class="muted" style="font-size:16px">· ${esc(c.character_name)}</span>` : ''}</h2>
+      <div><div class="hero-title"><span class="lvl">${c.level}</span><div><h2>${esc(title)}${name ? ` <span class="muted" style="font-size:16px">· ${esc(name)}</span>` : ''}</h2>
         <div class="arch">${esc(c.main_skills.slice(0, 3).join(' · ') || c.archetype)}</div></div></div>
-        <div class="meta">${srcTag}<span class="pill">${esc(c.class)}</span><span class="pill">Synced ${ago(c.last_synced)}</span><span class="pill">${(c.refs || []).filter(r => r.used).length} reference builds</span></div></div>
+        <div class="meta">${srcTag}${c.class && c.class !== title ? `<span class="pill">${esc(c.class)}</span>` : ''}<span class="pill">Synced ${ago(c.last_synced)}</span><span class="pill">${nRefs} reference build${nRefs === 1 ? '' : 's'}</span>
+        ${c.character_name_warning ? `<span class="pill pill-warn" title="${esc(c.character_name_warning)}">Character name looks like a class · <a href="#settings" onclick="setTimeout(()=>focusSetting('s-char'),50)">fix</a></span>` : ''}</div></div>
       <div class="hero-actions"><button class="btn btn-gold" onclick="openSync()">Sync character</button><button class="btn btn-ghost" onclick="go('trade')">Find upgrades</button></div>
     </div>
     <div class="grid cols-3">
-      <div class="panel span-2"><div class="panel-head"><h2>Key stats vs similar builds</h2><span class="dim" style="font-size:12px">median of your reference builds</span></div>
-        <table class="stat-table"><thead><tr><th>Stat</th><th>You</th><th>Ref median</th><th></th></tr></thead><tbody>${statsRows}</tbody></table>
-        <div class="src-note">${esc(c.stats_note)}</div></div>
+      <div class="panel span-2"><div class="panel-head"><h2>${nRefs ? 'Key stats vs similar builds' : 'Key stats'}</h2>${nRefs ? '<span class="dim" style="font-size:12px">median of your reference builds</span>' : ''}</div>
+        ${refsPrompt}
+        <table class="stat-table${nRefs ? '' : ' no-refs'}"><thead><tr><th>Stat</th><th>You</th>${nRefs ? '<th>Ref median</th><th></th>' : ''}</tr></thead><tbody>${statsRows}</tbody></table>
+        <div class="src-note">${esc(c.stats_note)}${c.quest_spirit ? ` Spirit includes +${fmt(c.quest_spirit)} quest Spirit (Settings).` : ''}</div></div>
       <div class="grid" style="align-content:start">
         <div class="panel"><div class="panel-head"><h2>Blockers</h2><span class="dim" style="font-size:12px">${c.blockers.length}</span></div>
-          <div class="blockers">${c.blockers.map(b => `<div class="blocker ${b.level}"><i></i><span>${esc(b.text)}</span></div>`).join('') || '<div class="muted">Nothing blocking. Nice.</div>'}</div></div>
+          <div class="blockers">${c.blockers.map(b => `<div class="blocker ${b.level}"><i></i><span>${esc(b.text)}${b.hint ? `<span class="blocker-hint">${esc(b.hint.split('?')[0])}? <a href="#settings" data-action="${esc(b.action || '')}">Set quest Spirit</a></span>` : ''}</span></div>`).join('') || '<div class="muted">Nothing blocking. Nice.</div>'}</div></div>
         <div class="panel"><div class="panel-head"><h2>Snapshots</h2></div><div class="snap-list">${snaps || '<div>None yet</div>'}</div></div>
       </div>
     </div>
     <div class="panel"><div class="panel-head"><h2>Shopping list per slot</h2><span class="dim" style="font-size:12px">from the scorer's needs</span></div><div class="needs-grid">${needs}</div></div>
     <div class="panel"><div class="panel-head"><h2>Reference builds</h2><button class="btn btn-sm" onclick="openModal('#refs-modal')">Add reference builds (paste PoB codes)</button></div><div class="refs-list">${refs}</div></div>
   </div>`;
+  $$('[data-action^="settings:"]', el).forEach(a => a.onclick = e => { e.preventDefault(); go('settings'); setTimeout(() => focusSetting(a.dataset.action.split(':')[1]), 50); });
   $$('[data-find]', el).forEach(b => b.onclick = () => { go('trade'); setSlot(slotKey(b.dataset.find)); });
   $$('[data-delref]', el).forEach(b => b.onclick = async () => { try { S.character = await backend.call('remove_reference', {name: b.dataset.delref}); renderCharacter(); toast('Reference removed', b.dataset.delref, 'ok', 3000); } catch (e) { toast('Could not remove', e.message, 'error'); } });
 }
-function statRow(s){
+function focusSetting(id){ const x = $('#' + id); if (!x) return; x.scrollIntoView({block: 'center'}); x.focus(); x.closest('.field')?.classList.add('flash'); setTimeout(() => x.closest('.field')?.classList.remove('flash'), 1600); }
+function statRow(s, withRefs = true){
   const unit = s.unit || ''; let val = fmt(s.value, 0) + unit, cls = 'v-ok';
   if (['FireResist','ColdResist','LightningResist'].includes(s.key)) { if (s.value < 75) cls = 'v-bad'; if (s.overcap) val += ` <span class="dim">(+${fmt(s.overcap)})</span>`; }
   if (s.key === 'ChaosResist' && s.value < 30) cls = s.value < 0 ? 'v-bad' : 'v-warn';
   if (s.req != null) { if (s.value < s.req) cls = 'v-bad'; val += ` <span class="dim">/ ${fmt(s.req)}</span>`; }
-  if (s.key === 'Spirit' && s.unreserved != null && s.unreserved < 0) { cls = 'v-bad'; val += ` <span class="dim">(${fmt(s.unreserved)} free)</span>`; }
+  if (s.key === 'Spirit' && s.unreserved != null) { if (s.unreserved < 0) cls = 'v-bad'; val += ` <span class="dim">(${fmt(s.unreserved)} free${s.bonus ? `, incl. +${fmt(s.bonus)} quest` : ''})</span>`; }
   let bar = '', bench = '—';
   if (s.bench != null && s.bench > 0) { bench = fmt(s.bench, 0) + unit; const r = s.value / s.bench, pct = Math.max(4, Math.min(100, r * 100));
     bar = `<div class="bench-bar ${r < .95 ? 'behind' : r > 1.05 ? 'ahead' : ''}" title="${Math.round(r*100)}% of median"><i style="width:${pct}%"></i></div>`; }
-  return `<tr><td>${esc(s.label)}</td><td class="${cls}">${val}</td><td>${bench}</td><td class="bar">${bar}</td></tr>`;
+  return `<tr><td>${esc(s.label)}</td><td class="${cls}">${val}</td>${withRefs ? `<td>${bench}</td><td class="bar">${bar}</td>` : ''}</tr>`;
 }
 
 /* ---------------------------------------------------------------- trade finder */
@@ -348,12 +363,18 @@ function renderSettings(){
       ${f('s-title', 'Window title must contain', `<input id="s-title" value="${esc(s.window_title_must_contain)}" placeholder="(any)">`, 'Set to "Path of Exile 2" if you also play PoE1.')}</div>
       <div class="grid2">${f('s-tt', 'Tooltip hides after (ms)', `<input id="s-tt" type="number" min="1000" value="${s.tooltip_timeout_ms}">`)}${f('s-px', '…or mouse moves (px)', `<input id="s-px" type="number" min="5" value="${s.tooltip_move_px}">`)}</div></div>
     <div class="panel"><div class="panel-head"><h2>Account &amp; privacy</h2></div>
-      <div class="grid2">${f('s-acct', 'Account name (optional)', `<input id="s-acct" value="${esc(s.account_name)}" placeholder="Name#1234">`)}${f('s-char', 'Character (optional)', `<input id="s-char" value="${esc(s.character_name)}">`)}</div>
-      <div class="toggles" style="grid-template-columns:1fr">${tg('s-remember', 'Stay signed in between launches (WebView2 keeps its own cookies)', s.remember_signin)}</div>
+      <div class="grid2">${f('s-acct', 'Account name (e.g. name#1234)', `<input id="s-acct" value="${esc(s.account_name)}" placeholder="name#1234">`, 'Your pathofexile.com account name with its #1234 tag (top right on the website). Optional.')}
+      ${f('s-char', 'Character name (e.g. MyCharacter)', `<input id="s-char" value="${esc(s.character_name)}" placeholder="MyCharacter">`, '<span id="s-char-note">The name you picked when you created the character, not its class. Shown in the Character header; optional.</span>')}</div>
+      <div class="toggles" style="grid-template-columns:1fr">${tg('s-remember', 'Stay signed in between launches (WebView2 keeps its own cookies)', s.remember_signin)}
+        ${tg('s-signin-startup', 'Check pathofexile.com sign-in when PoeGoat starts (loads the site in the hidden sign-in window)', s.signin_check_at_startup)}</div>
       <div class="toggles" style="grid-template-columns:1fr">${tg('s-debug', 'Debug logging (also saves the last raw trade search to logs/last_fetch.json, seller names removed)', s.debug_logging)}</div>
       <div class="input-row" style="margin:6px 0 10px"><button class="btn btn-ghost btn-sm" type="button" id="btn-diag">Copy diagnostics</button>
         <button class="btn btn-ghost btn-sm" type="button" id="btn-logs">Open logs folder</button></div>
       <p class="fine">The app never sees or stores your password and never reads cookies. Your PoB code, searches and price history stay in a local SQLite file. The trade API is unofficial: the app searches only when you click, at a human pace.</p></div>
+    <div class="panel"><div class="panel-head"><h2>Build</h2></div>
+      <div class="grid2">${f('s-quest-spirit', 'Quest Spirit (added to PoB)', `<input id="s-quest-spirit" type="number" min="0" max="500" step="1" value="${esc(s.quest_spirit)}">`, 'Path of Building exports often miss the Spirit from campaign quests (1.0: +30, +30, +40 = 100). It is added before blockers and scores. Set 0 if your PoB already counts it.')}
+      <div></div></div>
+      <div class="toggles" style="grid-template-columns:1fr">${tg('s-clip', 'Offer to update my build when I copy a new PoB code (checks the clipboard while PoeGoat is in front; never applies it by itself)', s.clipboard_watch)}</div></div>
     <div class="panel" id="about-panel"><div class="panel-head"><h2>About &amp; updates</h2></div>
       <p style="margin:0 0 10px">PoeGoat <b>${esc(S.state.version)}</b></p>
       <div class="input-row"><button class="btn btn-ghost" type="button" id="btn-update-check">Check for updates</button>
@@ -362,6 +383,9 @@ function renderSettings(){
   </div>
   <div class="save-bar"><button class="btn btn-gold btn-lg" id="btn-save-settings">Save settings</button></div>`;
   $('#s-open').value = s.open_links_in; $('#s-fmt').value = s.link_format;
+  const charCheck = () => { const w = classWarning($('#s-char').value); const n = $('#s-char-note'); n.classList.toggle('v-warn', !!w);
+    n.textContent = w || 'The name you picked when you created the character, not its class. Shown in the Character header; optional.'; };
+  $('#s-char').oninput = charCheck; charCheck();
   $('#btn-leagues').onclick = async () => { try { const l = await backend.call('load_leagues'); toast('Leagues on the trade site', l.map(x => x.id).join(' · '), 'info', 8000); } catch (e) { toast('Could not load leagues', e.message, 'error'); } };
   $('#btn-save-settings').onclick = saveSettings;
   $('#btn-diag').onclick = async () => { try { copy(await backend.call('diagnostics'), 'Diagnostics copied: paste them into your bug report'); } catch (e) { toast('Could not collect diagnostics', e.message, 'error'); } };
@@ -407,9 +431,12 @@ async function saveSettings(){
       divine_to_ex: n('s-div'), chaos_to_ex: n('s-chaos'), pricecheck_enabled: c('s-pc-on'), hotkey: v('s-hotkey').trim() || 'F1', pricecheck_league: v('s-pcl').trim() || 'auto',
       refresh_minutes: n('s-refresh'), window_title_must_contain: v('s-title'), tooltip_timeout_ms: n('s-tt'), tooltip_move_px: n('s-px'),
       account_name: v('s-acct').trim(), character_name: v('s-char').trim(), remember_signin: c('s-remember'),
+      signin_check_at_startup: c('s-signin-startup'), quest_spirit: n('s-quest-spirit'), clipboard_watch: c('s-clip'),
       debug_logging: c('s-debug')}});
-    const hk = s._hotkey; delete s._hotkey; S.state.settings = s; $('#league-chip').textContent = s.league;
+    const hk = s._hotkey, warn = s._warning; delete s._hotkey; delete s._warning; S.state.settings = s; $('#league-chip').textContent = s.league;
+    S.character = null;                         // quest Spirit / name may change the Character page
     toast('Settings saved', hk ? hk.message : '', 'ok', 3500);
+    if (warn) toast('Check the character name', warn, 'warn', 9000);
   } catch (e) { toast('Could not save', e.message, 'error'); }
 }
 
@@ -420,6 +447,7 @@ function closeModal(m){ m.hidden = true; if (lastFocus) lastFocus.focus(); }
 function openSync(){ $('#sync-account').value = S.state.settings.account_name || ''; $('#sync-character').value = S.state.settings.character_name || ''; $('#sync-result').hidden = true; openModal('#sync-modal'); }
 async function doSync(mode){
   const btn = mode === 'pob' ? $('#btn-sync-pob') : $('#btn-sync-account'), icon = $('#btn-sync-icon'), out = $('#sync-result');
+  if (mode === 'account' && classWarning($('#sync-character').value) && !confirm(classWarning($('#sync-character').value) + '\n\nSync anyway?')) return;
   btn.disabled = true; icon.classList.add('spinning'); out.hidden = true;
   try {
     if (mode === 'account') await backend.call('save_settings', {values: {account_name: $('#sync-account').value.trim(), character_name: $('#sync-character').value.trim()}});
@@ -455,6 +483,8 @@ document.addEventListener('keydown', e => {
 $$('.modal-backdrop').forEach(m => { m.addEventListener('click', e => { if (e.target === m || e.target.closest('[data-close]')) closeModal(m); }); });
 $('#btn-sync').onclick = openSync; $('#btn-sync-icon').onclick = openSync; $('#btn-signin').onclick = openSignin; $('#btn-signout').onclick = signOut;
 $('#btn-sync-account').onclick = () => doSync('account'); $('#btn-sync-pob').onclick = () => doSync('pob');
+$('#sync-character').oninput = () => { const w = classWarning($('#sync-character').value), n = $('#sync-character-note');
+  n.classList.toggle('v-warn', !!w); n.textContent = w || 'Optional; empty = the character you played last. Not the class.'; };
 $('#btn-refs-add').onclick = async () => { try { const r = await backend.call('add_reference', {code: $('#refs-input').value}); S.character = r.overview; closeModal($('#refs-modal')); renderCharacter(); toast('Reference builds added', r.added.join(', '), 'ok'); } catch (e) { toast('Could not add', e.message, 'error'); } };
 (async function boot(){
   await backend.ready();
