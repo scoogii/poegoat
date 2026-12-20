@@ -211,6 +211,7 @@ class TradeFinderService:
         self.fetch_limiter = RateLimiter("fetch", iv["fetch"], clock=clock, sleep=sleep)
         self.data_limiter = RateLimiter("data", iv["data"], clock=clock, sleep=sleep)
         self._profile = None
+        self._listing_cache: Dict[str, Any] = {}       # listing id -> (listing JSON, row) for "Add to plan"
         self.rates = CurrencyRates(storage.get_settings, storage.set_settings)   # prices wired in context.py
         self._apply_rates()
 
@@ -331,6 +332,72 @@ class TradeFinderService:
         self._profile = None
         return self.character_overview()
 
+    # ---------------------------------------------------------------- what-if plan (Trade Finder tray, Ask Claude)
+    def simulate(self, changes: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """scorer.simulate_plan on the current build, plus trade-form prefills for each fix."""
+        prof = self.profile()
+        if prof is None:
+            raise QueryError("Paste your PoB code first: the plan simulator needs your build.")
+        try:
+            r = self.scorer.simulate_plan(prof, [{k: v for k, v in c.items() if k not in _PLAN_META} for c in changes])
+        except RuntimeError as e:
+            raise QueryError(str(e)) from e
+        except ValueError as e:                  # scorer.PlanError: bad slot / stat / duplicate slot
+            raise QueryError(f"Plan: {e}") from e
+        for f in r.get("fixes", []):
+            for sug in f.get("slots", []):
+                sug["request"] = fix_request(sug.get("search") or {})
+        return r
+
+    def plan_state(self) -> Dict[str, Any]:
+        changes = self.storage.get_plan()
+        out: Dict[str, Any] = {"changes": [self._plan_view(c) for c in changes], "result": None, "error": None,
+                               "total_ex": round(sum(c.get("price_ex") or 0 for c in changes), 1)}
+        if changes:
+            try:
+                out["result"] = self.simulate(changes)
+            except QueryError as e:
+                out["error"] = str(e)
+        return out
+
+    @staticmethod
+    def _plan_view(c: Dict[str, Any]) -> Dict[str, Any]:
+        return {k: v for k, v in c.items() if k != "item"} | {"has_item": c.get("item") is not None}
+
+    def plan_add(self, change: Dict[str, Any]) -> Dict[str, Any]:
+        changes = self.storage.get_plan()
+        if change.get("slot") and "item" in change:            # one item per slot: replace the old one
+            changes = [c for c in changes if not (c.get("slot") == change["slot"] and "item" in c)]
+        changes.append(change)
+        self.simulate(changes)                                  # validate before saving
+        self.storage.save_plan(changes)
+        return self.plan_state()
+
+    def plan_add_listing(self, listing_id: str, slot: Optional[str] = None) -> Dict[str, Any]:
+        got = self._listing_cache.get(listing_id)
+        if not got:
+            raise QueryError("That listing is no longer in memory. Search again, then add it.")
+        listing, row = got
+        slot = slot or row.get("scored_slot")
+        if not slot:
+            raise QueryError("The scorer couldn't tell which slot this item is for.")
+        name = row.get("name") or row.get("base") or "item"
+        return self.plan_add({"slot": slot, "item": strip_sensitive(listing), "label": f"{slot} → {name}",
+                              "listing_id": listing_id, "price_ex": row.get("price_ex"),
+                              "price": f"{row.get('price_amount') or ''} {row.get('price_currency') or ''}".strip(),
+                              "open_link": row.get("open_link"), "score": row.get("score")})
+
+    def plan_remove(self, index: int) -> Dict[str, Any]:
+        changes = self.storage.get_plan()
+        if 0 <= int(index) < len(changes):
+            changes.pop(int(index))
+        self.storage.save_plan(changes)
+        return self.plan_state()
+
+    def plan_clear(self) -> Dict[str, Any]:
+        self.storage.save_plan([])
+        return self.plan_state()
+
     # ---------------------------------------------------------------- clipboard PoB detection
     # zlib header 0x78 0x01/5E/9C/DA -> base64 "eA"/"eF"/"eJ"/"eN" (PoB writes "eN", best compression)
     _POB_CODE_RX = re.compile(r"^e[AFJN][A-Za-z0-9_\-+/=]{100,}$")
@@ -436,6 +503,7 @@ class TradeFinderService:
                 pex = self.scorer.price_in_ex(price.get("amount"), price.get("currency"), rates)
                 seller = mod_text(((r.get("listing") or {}).get("account") or {}).get("name"))
                 rows.append(make_row(r, sc, pex, links.listing_link(body, league, seller, fmt)))
+                self._listing_cache[str(r.get("id", ""))] = (r, rows[-1].to_dict())
             except Exception as e:               # one odd listing never fails the whole search
                 broken += 1
                 applog.log.exception("could not read listing %s", r.get("id") if isinstance(r, dict) else "?")
@@ -497,6 +565,26 @@ class TradeFinderService:
         client = TradeClient(self.transport, self.settings()["league"], search_limiter=self.search_limiter,
                              fetch_limiter=self.fetch_limiter, data_limiter=self.data_limiter)
         return client.leagues()
+
+
+_PLAN_META = {"listing_id", "price_ex", "price", "open_link", "score", "source"}
+
+# scorer slot -> Trade Finder slot key, scorer stat -> Trade Finder stat key
+_SLOT_TO_TRADE = {"Ring 1": "ring", "Ring 2": "ring", "Amulet": "amulet", "Belt": "belt", "Helmet": "helmet",
+                  "Body Armour": "body", "Gloves": "gloves", "Boots": "boots"}
+_STAT_TO_TRADE = {"light_res": "lightning_res", "fire_res": "fire_res", "cold_res": "cold_res",
+                  "chaos_res": "chaos_res", "str": "str", "dex": "dex", "int": "int", "spirit": "spirit", "life": "life"}
+
+
+def fix_request(search: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """{'slot': 'Ring 2', 'stats': {'light_res': 32}} -> a Trade Finder request to pre-fill the form."""
+    slot = _SLOT_TO_TRADE.get(search.get("slot") or "")
+    if not slot:
+        return None
+    stats = [{"key": _STAT_TO_TRADE[k], "min": v} for k, v in (search.get("stats") or {}).items() if k in _STAT_TO_TRADE]
+    if not any(x["key"] == "life" for x in stats):
+        stats.append({"key": "life", "min": None})          # ticked, no minimum: life still ranks results
+    return {"slot": slot, "stats": stats, "instant_only": True, "rarity": "nonunique"}
 
 
 class _LimitedTransport:

@@ -195,6 +195,7 @@ function initTrade(){
   const last = S.state.settings.last_request;
   if (last) applyRequest(last); else { setSlot('ring', true); $('#f-count').hidden = true; }
   if (!S.results) renderResults();
+  loadPlan();
 }
 function setSlot(key, usePreset){ $('#f-slot').value = key; const wants = usePreset ? (PRESETS[key] || []).map(k => ({key: k, min: null})) : currentWants(); renderStatList(wants); }
 function slotDef(){ return S.state.slots.find(s => s.key === $('#f-slot').value) || S.state.slots[0]; }
@@ -279,6 +280,7 @@ function renderResults(){
     el.querySelector('.result-main').onkeydown = e => { if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('[data-act]')) { e.preventDefault(); toggleRow(el, id); } };
     el.querySelectorAll('[data-act]').forEach(b => b.onclick = async e => { e.stopPropagation(); const row = r.rows.find(x => x.listing_id === id);
       if (b.dataset.act === 'open') { try { toast(await backend.call('open_link', {url: row.open_link}), 'Click Travel to Hideout there yourself.', 'ok', 3500); } catch (err) { toast('Could not open', err.message, 'error'); } }
+      else if (b.dataset.act === 'plan') addToPlan(row);
       else copy(row.open_link, 'Listing link copied'); });
   });
 }
@@ -301,6 +303,7 @@ function resultRow(x){
         <div class="verdict ${x.fails.length ? 'fail' : ''}">${esc(x.summary)}</div></div>
       <div class="price">${price}${eq}</div>
       <div class="row-actions"><button class="btn btn-sm" data-act="open" title="Open this listing's search on the trade site">Open on trade site</button>
+        <button class="btn btn-sm btn-ghost" data-act="plan" title="Add to the what-if plan: checks caps, attributes and Spirit together with your other planned changes">+ Plan</button>
         <button class="icon-btn" data-act="copy" title="Copy link" aria-label="Copy link"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg></button>
         <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></div>
     </div>
@@ -309,6 +312,77 @@ function resultRow(x){
       <div class="detail-side"><h4>All mods</h4><div class="modlist">${x.mods.map(m => `<span>${esc(m)}</span>`).join('')}</div>
         <div class="seller">Seller <b>${esc(x.seller)}</b> · listed ${esc((x.indexed || '').replace('T', ' ').replace('Z', ' UTC'))}</div></div>
     </div></div>`;
+}
+
+/* ---------------------------------------------------------------- what-if plan tray */
+const SHEET_ROWS = [['life', 'Life', ''], ['defence', 'Armour/evasion', ''], ['fire_res', 'Fire res', '%'], ['cold_res', 'Cold res', '%'],
+  ['light_res', 'Lightning res', '%'], ['chaos_res', 'Chaos res', '%'], ['str', 'Strength', ''], ['dex', 'Dexterity', ''], ['int', 'Intelligence', ''],
+  ['spirit', 'Spirit', ''], ['mana', 'Mana', '']];
+S.plan = null; S.planOpen = true;
+async function loadPlan(){ try { S.plan = await backend.call('plan'); renderPlan(); } catch (_) {} }
+async function addToPlan(row){
+  try { S.plan = await backend.call('plan_add_listing', {listing_id: row.listing_id}); S.planOpen = true; renderPlan();
+    const r = S.plan.result; toast('Added to plan', r ? (r.ok ? `Plan score ${r.score.toFixed(1)} · caps and requirements OK` : `${r.blocking} violation(s): see the Plan tray`) : '', r && !r.ok ? 'warn' : 'ok', 4000); }
+  catch (e) { toast('Could not add to plan', e.message, 'error'); }
+}
+function sheetCell(key, v){
+  if (v == null) return '—';
+  if (typeof v === 'number') return fmt(v);
+  if ('uncapped' in v) return `${fmt(v.uncapped)}%`;
+  if ('reserved' in v) return `${fmt(v.value)} <span class="dim">/ ${fmt(v.reserved)}</span>`;
+  if ('req' in v) return `${fmt(v.value)} <span class="dim">/ ${fmt(v.req)}</span>`;
+  return fmt(v.value);
+}
+function sheetBad(key, v){
+  if (!v || typeof v !== 'object') return false;
+  if ('uncapped' in v) return key !== 'chaos_res' && v.uncapped < v.cap - 0.5;
+  if ('reserved' in v) return v.value < v.reserved - 0.5;
+  if ('req' in v) return v.value < v.req - 0.5;
+  return false;
+}
+function renderPlan(){
+  const box = $('#plan-tray'); if (!box) return;
+  const p = S.plan;
+  if (!p || !p.changes.length) { box.innerHTML = ''; return; }
+  const r = p.result;
+  const head = `<div class="plan-head" role="button" tabindex="0" aria-expanded="${S.planOpen}">
+      <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      <h2>Plan</h2><span class="dim">${p.changes.length} change${p.changes.length === 1 ? '' : 's'}${p.total_ex ? ` · ≈ ${fmt(p.total_ex)} ex` : ''}</span>
+      ${r ? `<div class="score ${scoreClass(r.score)} score-sm" title="combined plan score"><b>${r.score.toFixed(1)}</b></div>
+        ${r.ok ? '<span class="tag tag-ok">caps &amp; requirements OK</span>' : `<span class="tag tag-bad">${r.blocking} violation${r.blocking === 1 ? '' : 's'}</span>`}` : ''}
+      ${p.error ? `<span class="tag tag-bad">${esc(p.error)}</span>` : ''}
+      <span style="flex:1"></span><button class="btn btn-sm btn-ghost" data-plan="clear">Clear plan</button></div>`;
+  if (!S.planOpen || !r) { box.innerHTML = `<div class="panel plan-tray ${S.planOpen ? '' : 'collapsed'}">${head}</div>`; wirePlan(box); return; }
+  const changes = p.changes.map((c, i) => { const d = (r.changes[i] || {}).delta || {};
+    const chips = Object.entries(d).filter(([k]) => k !== 'defence' || Math.abs(d[k]) >= 1).slice(0, 6).map(([k, v]) => `<span class="chip-delta ${v > 0 ? 'p' : 'n'}">${v > 0 ? '+' : ''}${fmt(v)} ${esc(STAT_SHORT[k] || k)}</span>`).join('');
+    return `<li><div class="pc-main"><b>${esc(c.label || '')}</b>${c.price ? ` <span class="dim">· ${esc(c.price)}</span>` : ''}<div class="pc-chips">${chips || '<span class="dim">no stat change</span>'}</div></div>
+      ${c.open_link ? `<button class="btn btn-sm btn-ghost" data-plan-open="${i}">Open on trade site</button>` : ''}
+      <button class="icon-btn" data-plan-rm="${i}" aria-label="Remove from plan" title="Remove">✕</button></li>`; }).join('');
+  const rows = SHEET_ROWS.map(([k, label]) => { const b = r.before[k], a = r.after[k]; const bad = sheetBad(k, a), wasBad = sheetBad(k, b);
+    const num = x => x == null ? 0 : typeof x === 'number' ? x : ('uncapped' in x ? x.uncapped : x.value); const dv = num(a) - num(b);
+    const cls = bad ? 'v-bad' : (wasBad && !bad) || dv > 0.5 ? 'v-ok' : ''; 
+    return `<tr class="${bad ? 'row-bad' : ''}"><td>${label}</td><td>${sheetCell(k, b)}</td><td class="${cls}">${sheetCell(k, a)}</td><td class="${dv > 0.5 ? 'v-ok' : dv < -0.5 ? 'v-bad' : 'dim'}">${Math.abs(dv) >= 0.5 ? (dv > 0 ? '+' : '') + fmt(dv) : ''}</td></tr>`; }).join('');
+  const viol = r.violations.map(v => `<li class="${v.new || v.worse ? 'bad' : 'old'}">${esc(v.text)}${v.new ? '' : v.worse ? ' <span class="tag tag-bad">worse</span>' : ' <span class="tag tag-muted">already before</span>'}</li>`).join('');
+  const fixes = (r.fixes || []).filter(f => r.violations.some(v => v.text === f.violation && (v.new || v.worse))).map(f => `<div class="fix"><div class="fix-head">Fix: ${esc(f.violation)}</div>
+      ${f.slots.map((s, j) => `<div class="fix-row"><span>${esc(s.text)}${s.keep && s.keep.length ? `<span class="dim"> · keep: ${esc(s.keep[0])}</span>` : ''}</span>${s.request ? `<button class="btn btn-sm btn-gold" data-fix='${esc(JSON.stringify(s.request))}' data-fix-label="${esc(s.slot)}">Find fix</button>` : ''}</div>`).join('')}
+      ${f.other.map(o => `<div class="fix-row dim">${esc(o)}</div>`).join('')}</div>`).join('');
+  box.innerHTML = `<div class="panel plan-tray">${head}
+    <div class="plan-body"><div><ol class="plan-changes">${changes}</ol>
+      ${viol ? `<h4 class="label">Violations</h4><ul class="plan-viol">${viol}</ul>` : ''}${fixes}</div>
+      <div><table class="stat-table plan-sheet"><thead><tr><th>Stat</th><th>Now</th><th>With plan</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+        <div class="src-note">Simulated from your PoB totals${r.quest_spirit ? ` (Spirit incl. +${fmt(r.quest_spirit)} quest)` : ''}. Res shown uncapped; cap 75%.</div></div></div></div>`;
+  wirePlan(box);
+}
+const STAT_SHORT = {life: 'life', defence: 'armour', es: 'ES', mana: 'mana', fire_res: 'fire', cold_res: 'cold', light_res: 'lightning', chaos_res: 'chaos', str: 'Str', dex: 'Dex', int: 'Int', spirit: 'spirit'};
+function wirePlan(box){
+  const h = box.querySelector('.plan-head');
+  if (h) { const t = e => { if (e.target.closest('button')) return; S.planOpen = !S.planOpen; renderPlan(); }; h.onclick = t; h.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); t(e); } }; }
+  $$('[data-plan="clear"]', box).forEach(b => b.onclick = async () => { S.plan = await backend.call('plan_clear'); renderPlan(); });
+  $$('[data-plan-rm]', box).forEach(b => b.onclick = async () => { S.plan = await backend.call('plan_remove', {index: +b.dataset.planRm}); renderPlan(); });
+  $$('[data-plan-open]', box).forEach(b => b.onclick = async () => { const c = S.plan.changes[+b.dataset.planOpen]; try { toast(await backend.call('open_link', {url: c.open_link}), 'Click Travel to Hideout there yourself.', 'ok', 3500); } catch (e) { toast('Could not open', e.message, 'error'); } });
+  $$('[data-fix]', box).forEach(b => b.onclick = () => { const req = JSON.parse(b.dataset.fix); applyRequest({...readForm(), ...req});
+    $('#trade-form').scrollIntoView({block: 'start'}); const st = req.stats.filter(x => x.min != null).map(x => `${x.min}+ ${x.key.replace('_', ' ')}`).join(', ');
+    toast('Search pre-filled', `${b.dataset.fixLabel}: ${st}. Check the budget, then Search & score.`, 'info', 5000); });
 }
 
 /* ---------------------------------------------------------------- price check */

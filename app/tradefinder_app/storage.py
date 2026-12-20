@@ -7,6 +7,7 @@ Tables (the Progress module will read `snapshots`):
   listings(search_pk, position, listing_id, raw_json, price_amount, price_currency)
   snapshots(id, created_at, source, character, level, class, ascendancy, archetype, stats_json, items_json, needs_json)
   price_checks(id, created_at, item, rarity, kind, title, lines_json, ex, stack, league)
+  plans(id, name, changes_json, updated_at, active)   what-if plan tray (Trade Finder)
 
 Never stores passwords or cookies. Listing JSON is stored with any *token*/whisper fields removed.
 """
@@ -41,6 +42,9 @@ CREATE TABLE IF NOT EXISTS snapshots (
 CREATE TABLE IF NOT EXISTS price_checks (
   id INTEGER PRIMARY KEY AUTOINCREMENT, created_at REAL NOT NULL, item TEXT, rarity TEXT, kind TEXT,
   title TEXT, lines_json TEXT, ex REAL, stack INTEGER, league TEXT);
+CREATE TABLE IF NOT EXISTS plans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, changes_json TEXT NOT NULL, updated_at REAL NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1);
 """
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
@@ -218,3 +222,20 @@ class Storage:
             d["lines"] = json.loads(d.pop("lines_json") or "[]")
             out.append(d)
         return out
+
+    # ---------------------------------------------------------------- what-if plan (one active plan)
+    def get_plan(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            row = self.db.execute("SELECT changes_json FROM plans WHERE active=1 ORDER BY id DESC LIMIT 1").fetchone()
+        return json.loads(row["changes_json"]) if row else []
+
+    def save_plan(self, changes: List[Dict[str, Any]], name: str = "plan") -> None:
+        data = json.dumps(strip_sensitive(changes))
+        with self._lock:
+            row = self.db.execute("SELECT id FROM plans WHERE active=1 ORDER BY id DESC LIMIT 1").fetchone()
+            if row:
+                self.db.execute("UPDATE plans SET changes_json=?, updated_at=? WHERE id=?", (data, time.time(), row["id"]))
+            else:
+                self.db.execute("INSERT INTO plans(name, changes_json, updated_at, active) VALUES(?,?,?,1)",
+                                (name, data, time.time()))
+            self.db.commit()

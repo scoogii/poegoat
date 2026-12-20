@@ -95,6 +95,22 @@ class Api:
     def _m_remove_reference(self, name: str) -> Dict[str, Any]:
         return self._ctx.trade.remove_reference(name)
 
+    # ------------------------------------------------------------------ what-if plan
+    def _m_plan(self) -> Dict[str, Any]:
+        return self._ctx.trade.plan_state()
+
+    def _m_plan_add_listing(self, listing_id: str, slot: str = None) -> Dict[str, Any]:
+        return self._ctx.trade.plan_add_listing(listing_id, slot)
+
+    def _m_plan_add(self, change: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ctx.trade.plan_add(change)
+
+    def _m_plan_remove(self, index: int) -> Dict[str, Any]:
+        return self._ctx.trade.plan_remove(index)
+
+    def _m_plan_clear(self) -> Dict[str, Any]:
+        return self._ctx.trade.plan_clear()
+
     # ------------------------------------------------------------------ clipboard PoB code
     def _m_clipboard_pob(self) -> Dict[str, Any]:
         sh = self._ctx.shell

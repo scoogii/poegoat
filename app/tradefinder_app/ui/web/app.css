@@ -289,3 +289,26 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold);bo
 .clip-banner>span{flex:1}
 details.override summary{cursor:pointer;color:var(--muted);font-size:13px}
 details.override[open] summary{color:var(--text)}
+/* plan tray */
+.plan-tray{margin-bottom:14px;padding:0;overflow:hidden;border-color:rgba(201,164,92,.35)}
+.plan-head{display:flex;align-items:center;gap:10px;padding:10px 14px;cursor:pointer}
+.plan-head h2{margin:0;font-size:15px}
+.plan-head .chev{width:16px;height:16px;fill:none;stroke:var(--muted);stroke-width:2;transition:transform .15s}
+.plan-tray.collapsed .plan-head .chev{transform:rotate(-90deg)}
+.score.score-sm{width:40px;height:30px;min-width:40px}
+.score.score-sm b{font-size:14px}
+.plan-body{display:grid;grid-template-columns:1.25fr 1fr;gap:18px;padding:4px 14px 14px;border-top:1px solid var(--line)}
+.plan-changes{margin:10px 0;padding-left:18px;display:flex;flex-direction:column;gap:8px}
+.plan-changes li{display:flex;gap:8px;align-items:flex-start}
+.plan-changes .pc-main{flex:1;min-width:0}
+.pc-chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.chip-delta{font-size:11.5px;padding:1px 6px;border-radius:999px;background:var(--panel2);border:1px solid var(--line)}
+.chip-delta.p{color:var(--green)}.chip-delta.n{color:var(--red)}
+.plan-viol{margin:4px 0 10px;padding-left:18px}
+.plan-viol li.bad{color:var(--red)}
+.plan-viol li.old{color:var(--muted)}
+.fix{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px;background:var(--bg2)}
+.fix-head{font-weight:600;margin-bottom:4px;font-size:13px}
+.fix-row{display:flex;justify-content:space-between;gap:10px;align-items:center;font-size:12.5px;padding:3px 0}
+.plan-sheet td,.plan-sheet th{padding:5px 8px}
+.plan-sheet tr.row-bad td:first-child{color:var(--red)}

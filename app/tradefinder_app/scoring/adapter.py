@@ -379,6 +379,14 @@ def _with_spirit_bonus(self, profile: Any, bonus: float) -> Any:
     return profile
 
 
+def _simulate_plan(self, profile: Any, changes: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """scorer.simulate_plan on the full character (quest Spirit already applied to the profile)."""
+    if self.mode != "internal" or not profile or not callable(getattr(self.mod, "simulate_plan", None)):
+        raise RuntimeError("The plan simulator needs the scorer and a build (paste a PoB code first)")
+    return self.mod.simulate_plan(profile["p"], changes, profile.get("weights"), profile.get("bench"))
+
+
+ScorerAdapter.simulate_plan = _simulate_plan
 ScorerAdapter.with_spirit_bonus = _with_spirit_bonus
 ScorerAdapter.configure_refs = _configure_refs
 ScorerAdapter.overlay_items = _overlay_items
