@@ -129,6 +129,9 @@ class Api:
     def _m_signin_status(self) -> Dict[str, Any]:
         return self._ctx.shell.signin_status()
 
+    def _m_sign_out(self) -> Dict[str, Any]:
+        return self._ctx.shell.sign_out()
+
     # ------------------------------------------------------------------ price check
     def _m_prices(self) -> Dict[str, Any]:
         c = self._ctx

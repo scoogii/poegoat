@@ -52,10 +52,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "open_links_in": "browser",            # "browser" or "signin" (the logged-in window)
     "cache_ttl_s": 120,
     "remember_signin": True,
+    "signin_check_at_startup": True,       # load the site hidden at startup to see if the saved login still works
     "last_request": None,
     # character sync
-    "account_name": "",                    # optional, e.g. "Name#1234" (for the experimental account sync)
-    "character_name": "",
+    "account_name": "",                    # optional, e.g. "name#1234" (for the experimental account sync)
+    "character_name": "",                  # optional, shown in the Character header (PoB has no name)
+    "quest_spirit": 100,                   # Spirit from campaign quests that PoB exports often miss (1.0: 30+30+40)
+    "clipboard_watch": True,               # offer to update the build when a new PoB code is copied
     "last_synced": None,
     "last_sync_source": None,              # "pob" | "account"
     "account_items": None,                 # equipped item JSON from the last account sync (no tokens)
@@ -68,6 +71,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "tooltip_move_px": 40,
     "window_title_must_contain": "",
     "debug_logging": False,                # also save the last raw search/fetch (names redacted) to logs/
+    # Ask Claude (the API key itself is NEVER stored here; see assistant/keystore.py)
+    "claude_model": "claude-sonnet-5-5",
 }
 
 _SENSITIVE_KEYS = ("token", "whisper", "hideout")

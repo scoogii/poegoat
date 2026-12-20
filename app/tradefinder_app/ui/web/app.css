@@ -36,6 +36,9 @@ nav{display:flex;flex-direction:column;gap:3px}
 .chip .dot{width:8px;height:8px;border-radius:50%;background:var(--dim)}
 .chip.ok .dot{background:var(--green);box-shadow:0 0 0 3px rgba(76,191,139,.15)}
 .chip.warn .dot{background:var(--orange)}
+.chip.busy .dot{background:var(--yellow);animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+.signin-actions{display:flex;gap:6px}.signin-actions .btn{flex:1}
 
 /* main */
 .main{display:flex;flex-direction:column;min-width:0;height:100vh}

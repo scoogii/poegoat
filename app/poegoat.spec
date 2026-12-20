@@ -46,6 +46,7 @@ a = Analysis(
     datas=[
         (str(SCORER / "bases.json"), "."),
         (str(HERE / "tradefinder_app" / "ui" / "web"), "tradefinder_app/ui/web"),
+        (str(ICON), "tradefinder_app/ui"),            # window icon (paths.app_icon)
     ],
     hiddenimports=hidden,
     excludes=["tradefinder_app.demo", "tkinter", "unittest", "pydoc_data"],

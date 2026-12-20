@@ -50,11 +50,29 @@ async function loadState(){
   setSignin(st.signin); setSyncMeta();
 }
 function setSignin(si){
+  S.signin = si || {};
   const chip = $('#signin-chip'); chip.className = 'chip';
-  let txt = 'Not signed in';
-  if (si && si.open) { if (si.logged_in) { chip.classList.add('ok'); txt = 'Signed in' + (si.demo ? ' (demo)' : ''); }
-    else if (si.on_site) { chip.classList.add('warn'); txt = 'Sign-in window open'; } else { chip.classList.add('warn'); txt = 'Window off-site'; } }
+  const st = (si && si.state) || (si && si.logged_in ? 'signed_in' : 'none');
+  const TXT = {signed_in: 'Signed in', loading: 'Checking sign-in…', challenge: 'Verification needed', off_site: 'Window off-site', error: 'Sign-in window not responding'};
+  let txt = TXT[st] || 'Not signed in';
+  if (st === 'signed_in') { chip.classList.add('ok'); if (si.demo) txt += ' (demo)'; }
+  else if (st === 'challenge' || st === 'off_site' || st === 'error') chip.classList.add('warn');
+  else if (st === 'loading') chip.classList.add('busy');
   chip.querySelector('.chip-text').textContent = txt;
+  $('#btn-signin').textContent = st === 'signed_in' ? 'Show sign-in window' : (st === 'challenge' ? 'Open window to verify' : 'Open sign-in window');
+  $('#btn-signout').hidden = st !== 'signed_in';
+}
+/* Python pushes sign-in changes here the moment they happen (ui/signin.py -> gui.py). */
+window.onSigninChange = (si, event) => {
+  setSignin(si);
+  if (event === 'signed_in_hidden' || (event === 'signed_in' && !si.visible)) toast('Signed in', 'pathofexile.com sign-in detected. Trade searches are ready.', 'ok', 4000, 'signin');
+  else if (event === 'signed_in') toast('Signed in', 'You can close the sign-in window; PoeGoat keeps it in the background.', 'ok', 4000, 'signin');
+  else if (event === 'challenge') toast('Verification needed', 'pathofexile.com wants a Cloudflare check. Click "Open window to verify".', 'warn', 8000, 'signin');
+  else if (event === 'signed_out') toast('Signed out', 'Not signed in to pathofexile.com any more.', 'info', 4000, 'signin');
+};
+async function signOut(){
+  if (!confirm('Sign out of pathofexile.com in PoeGoat?')) return;
+  try { setSignin(await backend.call('sign_out')); toast('Signed out', '', 'ok', 3000, 'signin'); } catch (e) { toast('Could not sign out', e.message, 'error'); }
 }
 function setSyncMeta(){
   const s = S.state.settings;
@@ -417,7 +435,10 @@ async function doSync(mode){
     out.textContent = (mode === 'account' ? 'Account sync failed: ' : '') + e.message + (mode === 'account' ? ' Use "Paste new PoB code" instead.' : '');
   } finally { btn.disabled = false; icon.classList.remove('spinning'); }
 }
-async function openSignin(){ try { setSignin(await backend.call('open_signin')); toast('Sign in to pathofexile.com', 'Use the new window. Complete any Cloudflare check there yourself.', 'info', 6000); } catch (e) { toast('Could not open sign-in', e.message, 'error'); } }
+async function openSignin(){
+  try { const si = await backend.call('open_signin'); setSignin(si);
+    if (si.state !== 'signed_in') toast('Sign in to pathofexile.com', 'Use the sign-in window and complete any Cloudflare check there yourself. It hides by itself once you are signed in.', 'info', 7000, 'signin'); }
+  catch (e) { toast('Could not open sign-in', e.message, 'error'); } }
 async function copy(text, msg){
   let ok = false; try { await navigator.clipboard.writeText(text); ok = true; } catch (e) { try { ok = await backend.call('copy_text', {text}); } catch (_) {} }
   if (!ok) { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); ok = document.execCommand('copy'); ta.remove(); }
@@ -432,13 +453,14 @@ document.addEventListener('keydown', e => {
   if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); go('trade'); $('#req-text').focus(); }
 });
 $$('.modal-backdrop').forEach(m => { m.addEventListener('click', e => { if (e.target === m || e.target.closest('[data-close]')) closeModal(m); }); });
-$('#btn-sync').onclick = openSync; $('#btn-sync-icon').onclick = openSync; $('#btn-signin').onclick = openSignin;
+$('#btn-sync').onclick = openSync; $('#btn-sync-icon').onclick = openSync; $('#btn-signin').onclick = openSignin; $('#btn-signout').onclick = signOut;
 $('#btn-sync-account').onclick = () => doSync('account'); $('#btn-sync-pob').onclick = () => doSync('pob');
 $('#btn-refs-add').onclick = async () => { try { const r = await backend.call('add_reference', {code: $('#refs-input').value}); S.character = r.overview; closeModal($('#refs-modal')); renderCharacter(); toast('Reference builds added', r.added.join(', '), 'ok'); } catch (e) { toast('Could not add', e.message, 'error'); } };
 (async function boot(){
   await backend.ready();
   try { await loadState(); } catch (e) { document.body.insertAdjacentHTML('afterbegin', errorCard('Backend not reachable', e.message)); return; }
   go(location.hash.slice(1) || (S.state.has_build ? 'character' : 'character'));
-  setInterval(async () => { try { const si = await backend.call('signin_status'); setSignin(si); setSyncMeta(); } catch (_) {} }, 15000);
+  setInterval(async () => { try { setSignin(await backend.call('signin_status')); } catch (_) {} }, 3000);   // cached in Python: cheap
+  setInterval(setSyncMeta, 30000);
   if (!S.state.demo) setTimeout(() => checkUpdates(false), 3000);
 })();

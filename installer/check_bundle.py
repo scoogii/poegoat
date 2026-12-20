@@ -12,7 +12,7 @@ FORBIDDEN = ["build9", "similar_", "tradefinder_app/demo", "/refs/", "listings.j
 bad = sorted(f for f, l in zip(files, low) if any(x in "/" + l for x in FORBIDDEN))
 exe = "PoeGoat.exe" if sys.platform == "win32" else "PoeGoat"
 need = [exe, "bases.json", "tradefinder_app/ui/web/index.html", "tradefinder_app/ui/web/app.js",
-        "tradefinder_app/ui/web/tooltip.html"]
+        "tradefinder_app/ui/web/tooltip.html", "tradefinder_app/ui/poegoat.ico"]
 missing = [n for n in need if not any(f.endswith(n) for f in files)]
 size = sum((root / f).stat().st_size for f in files) / 1e6
 print(f"{len(files)} files, {size:.1f} MB in {root}")

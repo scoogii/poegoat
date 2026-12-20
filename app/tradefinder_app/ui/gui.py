@@ -2,9 +2,12 @@
 
 Windows:
   1. main      local HTML/JS UI (served by pywebview's built-in HTTP server from Python)
-  2. sign-in   https://www.pathofexile.com/login — the user signs in and passes Cloudflare HIMSELF.
+  2. sign-in   https://www.pathofexile.com — the user signs in and passes Cloudflare HIMSELF.
                Trade/character calls run as fetch() inside this page (see trade/transport.py).
-  3. tooltip   frameless, always-on-top, non-activating, click-through price tooltip.
+               One window per session, owned by the main window, hidden instead of closed;
+               its state machine lives in ui/signin.py (unit-tested).
+  3. tooltip   frameless, always-on-top, non-activating, click-through price tooltip. A tool
+               window: never in the taskbar, Alt+Tab or Task View (ui/winstyle.py).
 Not testable headlessly (no display); see tests/ for the logic behind it.
 """
 from __future__ import annotations
@@ -19,9 +22,9 @@ from typing import Any, Dict, Optional
 from .. import paths
 from ..context import build_context
 from ..trade.transport import WebviewFetchTransport
+from . import winstyle
 from .api import Api
-
-LOGIN_URL = "https://www.pathofexile.com/login"
+from .signin import START_URL, SigninController
 # Named mutex held while PoeGoat runs. The installer (installer/poegoat.iss) waits for it to
 # disappear before upgrading, and a second copy of the app uses it to refuse to start (two copies
 # would share one SQLite file and fight over the hotkey). Keep the name in sync with the .iss file.
@@ -30,33 +33,48 @@ OFFSCREEN = (-32000, -32000)
 
 
 class TooltipWindow:
+    """Created hidden; styled as a tool window while still hidden (so Windows never gives it a
+    taskbar button, an Alt+Tab entry or a Task View thumbnail), shown only for a price.
+
+    Between prices it is parked off-screen rather than WinForms-hidden: pywebview's show() calls
+    Form.Activate(), and re-showing a hidden window for every F1 press could take focus away from
+    the game. A parked tool window is invisible to the taskbar, Alt+Tab and Task View alike."""
+
     def __init__(self, webview_mod, settings):
         self.webview = webview_mod
         self.settings = settings
         self.win = webview_mod.create_window(
             "PoeGoat price", str(paths.web_dir() / "tooltip.html"), frameless=True, on_top=True, focus=False,
             width=380, height=110, x=OFFSCREEN[0], y=OFFSCREEN[1], resizable=False, easy_drag=False,
-            background_color="#14151a")
+            hidden=True, background_color="#14151a")
+        self.win.events.shown += self._style
         self._token = 0
         self._styled = False
+        self._shown_once = False
 
-    def _make_click_through(self) -> None:
+    def _style(self) -> None:
         if self._styled or os.name != "nt":
             return
-        try:   # ❓ unverified on a real PC: WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE
+        self._styled = winstyle.make_tool_window(winstyle.hwnd_of(self.win), click_through=True)
+
+    def _show_first_time(self) -> None:
+        """The one pywebview show(): put the game back in front if Windows activated us anyway."""
+        if self._shown_once:
+            return
+        self._shown_once = True
+        prev = None
+        if os.name == "nt":
             import ctypes
-            hwnd = self.win.native.Handle.ToInt32()
-            u = ctypes.windll.user32
-            ex = u.GetWindowLongW(hwnd, -20)
-            u.SetWindowLongW(hwnd, -20, ex | 0x80000 | 0x20 | 0x80 | 0x8000000)
-            u.SetLayeredWindowAttributes(hwnd, 0, 255, 2)
-            self._styled = True
-        except Exception:
-            pass
+            prev = ctypes.windll.user32.GetForegroundWindow()
+        self.win.show()
+        if prev:
+            import ctypes
+            if ctypes.windll.user32.GetForegroundWindow() != prev:
+                ctypes.windll.user32.SetForegroundWindow(prev)
 
     def show(self, data: Dict[str, Any]) -> None:
         from ..pricecheck.winhook import cursor_pos
-        self._make_click_through()
+        self._style()
         x0, y0 = cursor_pos()
         try:
             size = self.win.evaluate_js(f"render({json.dumps(data)})")
@@ -65,6 +83,7 @@ class TooltipWindow:
         except Exception:
             pass
         self.win.move(x0 + 18, y0 + 18)
+        self._show_first_time()
         self._token += 1
         tok = self._token
         s = self.settings()
@@ -86,44 +105,49 @@ class WebviewShell:
     def __init__(self, webview_mod):
         self.webview = webview_mod
         self.ctx = None
-        self.signin = None
+        self.main = None
         self.tooltip: Optional[TooltipWindow] = None
         self.hotkey = None
+        self.signin = SigninController(self._create_signin_window, on_change=self._signin_changed)
 
     # --- sign-in window -------------------------------------------------------
+    def _create_signin_window(self, hidden: bool):
+        win = self.webview.create_window("Path of Exile — sign in (PoeGoat)", START_URL, width=1150, height=860,
+                                         hidden=hidden)
+
+        def own():       # one taskbar button: the sign-in window is owned by the main window
+            if self.main is not None and self.main.events.shown.wait(20):
+                winstyle.set_owner(winstyle.hwnd_of(win), winstyle.hwnd_of(self.main))
+        win.events.shown += own
+        return win
+
     def get_signin_window(self):
-        return self.signin
+        return self.signin.get_window()
 
     def open_signin(self) -> Dict[str, Any]:
-        if self.signin is None:
-            self.signin = self.webview.create_window("Path of Exile — sign in (PoeGoat)", LOGIN_URL,
-                                                     width=1150, height=860)
-            self.signin.events.closed += self._signin_closed
-        else:
-            self.signin.show()
-        return {"open": True}
+        return self.signin.open()
 
-    def _signin_closed(self, *_):
-        self.signin = None
+    def sign_out(self) -> Dict[str, Any]:
+        return self.signin.sign_out()
 
     def signin_status(self) -> Dict[str, Any]:
-        if self.signin is None:
-            return {"open": False}
-        try:   # 🟡 the logout-link selector is a guess at the site's markup
-            r = self.signin.evaluate_js("JSON.stringify({url: location.href, host: location.hostname, "
-                                        "logged_in: !!document.querySelector('a[href*=\"logout\"]')})")
-            d = json.loads(r) if isinstance(r, str) else r
-            d["open"] = True
-            d["on_site"] = str(d.get("host", "")).endswith("pathofexile.com")
-            return d
-        except Exception as e:
-            return {"open": True, "error": str(e)}
+        return self.signin.status()
+
+    def _signin_changed(self, status: Dict[str, Any], event: Optional[str]) -> None:
+        """Push the new state to the page at once (the status dot must not wait for a poll)."""
+        if self.main is None:
+            return
+        try:
+            self.main.evaluate_js(f"window.onSigninChange && window.onSigninChange({json.dumps(status)}, "
+                                  f"{json.dumps(event)})")
+        except Exception:
+            pass
 
     # --- links / clipboard -------------------------------------------------------
     def open_url(self, url: str, where: str) -> str:
         if where == "signin":
             self.open_signin()
-            self.signin.load_url(url)
+            self.signin.get_window().load_url(url)
             return "Opened in the sign-in window"
         webbrowser.open(url)
         return "Opened in your browser"
@@ -136,7 +160,16 @@ class WebviewShell:
         return False
 
     # --- quit (used by the updater after it started the installer) ---------------------------
+    def read_clipboard(self) -> Dict[str, Any]:
+        """{seq, text}: seq changes whenever anything is copied (cheap to poll)."""
+        if os.name != "nt":
+            return {"seq": 0, "text": ""}
+        from ..pricecheck import winhook
+        return {"seq": int(winhook.user32.GetClipboardSequenceNumber()), "text": winhook.clipboard_text()}
+
     def quit_app(self) -> None:
+        self.signin.shutdown()
+
         def bye():
             time.sleep(0.8)                      # let the API call return to the page first
             try:
@@ -213,6 +246,7 @@ def run(debug: bool = False) -> None:
             ctypes.windll.user32.MessageBoxW(None, "PoeGoat is already running. Look for its window or its "
                                              "taskbar button.", "PoeGoat", 0x40)
         return
+    winstyle.set_app_user_model_id()      # before any window exists: one taskbar group
     import webview
     shell = WebviewShell(webview)
     ctx = build_context(WebviewFetchTransport(shell.get_signin_window))
@@ -220,12 +254,23 @@ def run(debug: bool = False) -> None:
     s = ctx.storage.get_settings()
     main = webview.create_window("PoeGoat", str(paths.web_dir() / "index.html"), js_api=Api(ctx),
                                  width=1440, height=900, min_size=(1100, 700), background_color="#0d0e11")
+    shell.main = main
     shell.tooltip = TooltipWindow(webview, ctx.storage.get_settings)
-    main.events.closed += lambda *_: os._exit(0)      # closing the main window quits everything
+
+    def quit_all(*_):
+        shell.signin.shutdown()             # lets the sign-in window really close
+        os._exit(0)
+    main.events.closing += lambda: setattr(shell.signin, "quitting", True)
+    main.events.closed += quit_all          # closing the main window quits everything
 
     def on_start():
         ctx.prices.start_background()
         shell.restart_hotkey()
+        if s.get("remember_signin", True) and s.get("signin_check_at_startup", True):
+            shell.signin.start_hidden()     # a login saved in the WebView2 profile shows up by itself
+        shell.signin.run_poller()
 
+    icon = paths.app_icon()
+    # remember_signin (default on): cookies persist in %LOCALAPPDATA%\PoeGoat\webview-profile.
     webview.start(on_start, http_server=True, debug=debug, private_mode=not s.get("remember_signin", True),
-                  storage_path=str(paths.webview_profile_dir()))
+                  storage_path=str(paths.webview_profile_dir()), icon=str(icon) if icon else None)

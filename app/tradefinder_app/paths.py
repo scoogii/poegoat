@@ -77,3 +77,11 @@ def resource_dir() -> Path:
 
 def web_dir() -> Path:
     return resource_dir() / "ui" / "web"
+
+
+def app_icon() -> "Path | None":
+    """The PoeGoat .ico for every window (bundled next to the web UI; installer/ in a checkout)."""
+    for p in (resource_dir() / "ui" / "poegoat.ico", resource_dir().parent.parent / "installer" / "poegoat.ico"):
+        if p.is_file():
+            return p
+    return None

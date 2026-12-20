@@ -32,17 +32,30 @@ class DemoShell:
     def __init__(self):
         self.ctx = None
         self.opened = []
+        self.signed_out = False
+        self.clipboard = {"seq": 0, "text": ""}
 
     def open_url(self, url, where):
         self.opened.append((url, where))
         return "Demo mode: would open the trade site " + ("in the sign-in window" if where == "signin" else "in your browser")
 
     def open_signin(self):
+        self.signed_out = False
         return self.signin_status()
 
     def signin_status(self):
-        return {"open": True, "on_site": True, "logged_in": True, "url": "https://www.pathofexile.com/my-account",
-                "demo": True}
+        if self.signed_out:
+            return {"open": True, "visible": False, "state": "signed_out", "logged_in": False, "on_site": True,
+                    "url": "https://www.pathofexile.com/login", "message": "Not signed in", "demo": True}
+        return {"open": True, "visible": False, "state": "signed_in", "on_site": True, "logged_in": True,
+                "url": "https://www.pathofexile.com/my-account", "message": "Signed in", "demo": True}
+
+    def sign_out(self):
+        self.signed_out = True
+        return self.signin_status()
+
+    def read_clipboard(self):
+        return dict(self.clipboard)
 
     def copy_text(self, text):
         return False      # the page falls back to navigator.clipboard
