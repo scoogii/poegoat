@@ -130,6 +130,26 @@ class TestScoring(unittest.TestCase):
         r = scorer.evaluate(self.p, it, "Body Armour", self.w, self.bench)
         self.assertTrue(any("spirit" in f for f in r.fails))
 
+    def test_spirit_bonus_applied_once_and_used_by_hard_fail(self):
+        # build9: Spirit 54, SpiritUnreserved -128 -> 182 reserved; the body armour gives 54 spirit
+        p = self.p
+        q = scorer.apply_spirit_bonus(p, 100)
+        self.assertEqual(q.s("Spirit"), 154)
+        self.assertEqual(q.s("SpiritUnreserved"), -28)
+        self.assertEqual(q.spirit_reserved, p.spirit_reserved)
+        self.assertEqual(p.s("Spirit"), 54)                 # the original is untouched
+        q2 = scorer.apply_spirit_bonus(q, 100)               # re-applying sets, never adds twice
+        self.assertEqual(q2.s("Spirit"), 154)
+        self.assertEqual(scorer.apply_spirit_bonus(q, 40).s("Spirit"), 94)
+        it = scorer.parse_item_text("Rarity: Rare\nX\nDastard Armour\n--------\nArmour: 500\n--------\n+150 to maximum Life\n"
+                                    "+30% to Fire Resistance\n+30% to Lightning Resistance")
+        # enough quest spirit: losing the armour's 54 spirit no longer turns skills off
+        rich = scorer.apply_spirit_bonus(p, 200)
+        r = scorer.evaluate(rich, it, "Body Armour", self.w, self.bench)
+        self.assertFalse(any("spirit" in f for f in r.fails), r.fails)
+        r = scorer.evaluate(q, it, "Body Armour", self.w, self.bench)
+        self.assertTrue(any("spirit" in f for f in r.fails))
+
     def test_needs_query(self):
         lines, q = scorer.slot_needs(self.p, "Ring 2", self.bench)
         flt = {f["id"]: f["value"]["min"] for f in q["query"]["stats"][0]["filters"]}

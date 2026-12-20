@@ -858,6 +858,12 @@ class Profile:
     def spirit_reserved(self) -> float:
         return self.s("Spirit") - self.s("SpiritUnreserved")
 
+    @property
+    def spirit_available(self) -> float:
+        """Spirit you really have: PoB's number plus quest Spirit PoB missed (counted once)."""
+        extra = 0.0 if getattr(self, "spirit_bonus", None) is not None else CONFIG["spirit_not_in_pob"]
+        return self.s("Spirit") + extra
+
     def main_skills(self) -> List[str]:
         """Active damage skills (groups with supports, excluding utility)."""
         utility = {"Virtuous Barrier", "Emergency Reload", "Berserk", "Eternal Rage", "Overwhelming Presence",
@@ -917,6 +923,24 @@ class Profile:
         sig |= {f"flag:{k}" for k, v in self.flags().items() if v}
         sig |= {f"weapon:{it.category}" for sn, it in self.slots.items() if sn in WEAPON_SLOTS and it.category}
         return sig
+
+
+def apply_spirit_bonus(p: Profile, bonus: Optional[float] = None) -> Profile:
+    """Return a copy of `p` with quest Spirit that the PoB export misses added to Spirit and
+    SpiritUnreserved (reserved Spirit is unchanged). bonus=None uses CONFIG["spirit_not_in_pob"].
+    Blockers, slot needs and the spirit hard-fail in evaluate() then all see the adjusted value.
+    Applying twice does not add twice: the bonus is set, not accumulated."""
+    import copy as _copy
+    bonus = float(CONFIG["spirit_not_in_pob"] if bonus is None else bonus)
+    q = _copy.copy(p)
+    q.stats = dict(p.stats)
+    prev = getattr(p, "spirit_bonus", None) or 0.0
+    if "Spirit" in q.stats or bonus:
+        q.stats["Spirit"] = q.s("Spirit") - prev + bonus
+    if "SpiritUnreserved" in q.stats:
+        q.stats["SpiritUnreserved"] = q.s("SpiritUnreserved") - prev + bonus
+    q.spirit_bonus = bonus
+    return q
 
 
 def _jacc(a: set, b: set) -> float:
@@ -1256,7 +1280,7 @@ def evaluate(p: Profile, item: Item, slot: str, weights: Dict[str, float],
     # --- spirit ---
     dv = d["spirit"]
     if abs(dv) >= 0.5:
-        have = p.s("Spirit") + CONFIG["spirit_not_in_pob"]
+        have = p.spirit_available
         reserved = p.spirit_reserved
         new = have + dv
         txt = f"Spirit {dv:+.0f} → {have:.0f} → {new:.0f} (reserved {reserved:.0f})"
@@ -1490,7 +1514,7 @@ def slot_needs(p: Profile, slot: str, bench: Optional[Benchmark]) -> Tuple[List[
         lines.append(f"bonus: attributes (short by {short})")
     # spirit
     if s.get("spirit", 0) > 0:
-        lines.append(f"spirit {s['spirit']:.0f}+ (reserved {p.spirit_reserved:.0f} vs available {p.s('Spirit'):.0f} in PoB)")
+        lines.append(f"spirit {s['spirit']:.0f}+ (reserved {p.spirit_reserved:.0f} vs available {p.spirit_available:.0f})")
         and_filters.append(f("spirit", s["spirit"]))
     # slot specifics
     if slot == "Boots":
@@ -1867,6 +1891,8 @@ def build_context(args) -> Tuple[Profile, Dict[str, float], List[str], Optional[
         CONFIG["count_bonded_mods"] = False
     xml = load_pob_xml(args.pob)
     p = Profile(xml, name="you")
+    if CONFIG["spirit_not_in_pob"]:
+        p = apply_spirit_bonus(p)          # every report below sees the quest Spirit
     weights, notes = derive_weights(p)
     bench = None
     if not getattr(args, "no_bench", False):
@@ -1888,8 +1914,10 @@ def cmd_profile(args):
         f"{ELE_NAME[e]} {p.res_uncapped(e) if e != 'chaos' else p.s('ChaosResist'):.0f}% (cap {p.res_cap(e):.0f})"
         for e in ("fire", "cold", "light", "chaos")))
     print("Attributes: " + ", ".join(f"{k} {p.s(k):.0f}/{p.s('Req' + k):.0f} req" for k in ("Str", "Dex", "Int")))
+    bonus = getattr(p, "spirit_bonus", None)
     print(f"Spirit: {p.s('Spirit'):.0f} total, {p.spirit_reserved:.0f} reserved "
-          f"({p.s('SpiritUnreserved'):+.0f} unreserved in PoB; set --spirit-bonus if PoB misses quest spirit)")
+          f"({p.s('SpiritUnreserved'):+.0f} unreserved"
+          + (f", incl. +{bonus:.0f} quest Spirit)" if bonus else " in PoB; set --spirit-bonus if PoB misses quest spirit)"))
     print("\nWeight derivation:")
     for n in notes:
         print("  - " + n)
