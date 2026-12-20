@@ -360,3 +360,5 @@ details.override[open] summary{color:var(--text)}
 .stat-table.mini td:nth-child(2),.stat-table.mini td:nth-child(4){text-align:right}
 .stat-table.mini td:nth-child(3){color:var(--dim);padding:3px 2px}
 .plan-sheet .v-ok,.stat-table.mini .v-ok{color:var(--green)}
+.label .ex{text-transform:none;letter-spacing:0;font-weight:400;color:var(--dim)}
+.chat-empty .chat-suggest{justify-content:center;margin-top:10px}

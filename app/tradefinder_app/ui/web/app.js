@@ -498,7 +498,6 @@ async function renderClaude(){
         <span class="dim chat-key">key ${esc(c.masked || '')}</span><span style="flex:1"></span>
         <button class="btn btn-sm btn-ghost" id="chat-clear">Clear chat</button></div>
       <div class="chat-log" id="chat-log" aria-live="polite"></div>
-      <div class="chat-suggest" id="chat-suggest">${SUGGESTED.map(q => `<button class="btn btn-sm btn-ghost" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
       <form class="chat-input" id="chat-form" autocomplete="off"><textarea id="chat-text" rows="2" placeholder="Ask about your build, an upgrade, or a price… (Enter to send, Shift+Enter for a new line)"></textarea>
         <button class="btn btn-gold" id="chat-send" type="submit">Send</button><button class="btn btn-danger" id="chat-stop" type="button" hidden>Stop</button></form>
       <div class="fine chat-fine">Claude can be wrong. It never buys anything: buying is your click on the trade site. Conversation is kept in memory only until PoeGoat closes.</div></div>`;
@@ -507,7 +506,6 @@ async function renderClaude(){
     $('#chat-stop').onclick = async () => { renderChat(await backend.call('chat_stop')); };
     $('#chat-clear').onclick = async () => { S.chat.version = -1; renderChat(await backend.call('chat_clear')); };
     $('#chat-model').onchange = async e => { S.state.claude = await backend.call('claude_set_model', {model: e.target.value}); };
-    $$('[data-q]', el).forEach(b => b.onclick = () => chatSend(b.dataset.q));
     $('#chat-log').addEventListener('click', chatClick);
   }
   S.chat.version = -1; renderChat(await backend.call('chat_poll'));
@@ -520,12 +518,13 @@ async function chatSend(text){
 function chatPollSoon(){ clearTimeout(S.chat.timer); S.chat.timer = setTimeout(async () => { if (S.page !== 'claude') return; try { renderChat(await backend.call('chat_poll')); } catch (_) { chatPollSoon(); } }, 160); }
 function renderChat(d){
   S.chat.data = d; const log = $('#chat-log'); if (!log) return;
-  $('#chat-send').hidden = d.busy; $('#chat-stop').hidden = !d.busy; $('#chat-suggest').hidden = d.messages.length > 0;
+  $('#chat-send').hidden = d.busy; $('#chat-stop').hidden = !d.busy;
   if (d.version !== S.chat.version) {
     S.chat.version = d.version;
     const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
     log.innerHTML = d.messages.length ? d.messages.map((m, i) => chatMsg(m, d.busy && i === d.messages.length - 1, d.status)).join('')
-      : `<div class="chat-empty"><h3>Ask about your build</h3><p class="muted">Claude knows your PoB build, blockers and slot needs. Try one of these:</p></div>`;
+      : `<div class="chat-empty"><h3>Ask about your build</h3><p class="muted">Claude knows your PoB build, blockers and slot needs. Try one of these:</p>
+         <div class="chat-suggest">${SUGGESTED.map(q => `<button class="btn btn-sm btn-ghost" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div></div>`;
     if (stick || d.busy) log.scrollTop = log.scrollHeight;
   }
   if (d.busy) chatPollSoon();
@@ -572,6 +571,7 @@ function planCard(c){
     ${(c.violations || []).filter(v => v.new || v.worse).map(v => `<div class="v-bad" style="font-size:12.5px">⚠ ${esc(v.text)}</div>`).join('')}</div>`;
 }
 async function chatClick(e){
+  const q = e.target.closest('[data-q]'); if (q) { chatSend(q.dataset.q); return; }
   const a = e.target.closest('[data-trade-url]'); if (!a) return; e.preventDefault();
   try { toast(await backend.call('open_link', {url: a.dataset.tradeUrl.replace(/&amp;/g, '&')}), 'Click Travel to Hideout there yourself.', 'ok', 3500); } catch (err) { toast('Could not open', err.message, 'error'); }
 }
@@ -603,8 +603,8 @@ function renderSettings(){
       ${f('s-title', 'Window title must contain', `<input id="s-title" value="${esc(s.window_title_must_contain)}" placeholder="(any)">`, 'Set to "Path of Exile 2" if you also play PoE1.')}</div>
       <div class="grid2">${f('s-tt', 'Tooltip hides after (ms)', `<input id="s-tt" type="number" min="1000" value="${s.tooltip_timeout_ms}">`)}${f('s-px', '…or mouse moves (px)', `<input id="s-px" type="number" min="5" value="${s.tooltip_move_px}">`)}</div></div>
     <div class="panel"><div class="panel-head"><h2>Account &amp; privacy</h2></div>
-      <div class="grid2">${f('s-acct', 'Account name (e.g. name#1234)', `<input id="s-acct" value="${esc(s.account_name)}" placeholder="name#1234">`, 'Your pathofexile.com account name with its #1234 tag (top right on the website). Optional.')}
-      ${f('s-char', 'Character name (e.g. MyCharacter)', `<input id="s-char" value="${esc(s.character_name)}" placeholder="MyCharacter">`, '<span id="s-char-note">The name you picked when you created the character, not its class. Shown in the Character header; optional.</span>')}</div>
+      <div class="grid2">${f('s-acct', 'Account name <span class="ex">(e.g. name#1234)</span>', `<input id="s-acct" value="${esc(s.account_name)}" placeholder="name#1234">`, 'Your pathofexile.com account name with its #1234 tag (top right on the website). Optional.')}
+      ${f('s-char', 'Character name <span class="ex">(e.g. MyCharacter)</span>', `<input id="s-char" value="${esc(s.character_name)}" placeholder="MyCharacter">`, '<span id="s-char-note">The name you picked when you created the character, not its class. Shown in the Character header; optional.</span>')}</div>
       <div class="toggles" style="grid-template-columns:1fr">${tg('s-remember', 'Stay signed in between launches (WebView2 keeps its own cookies)', s.remember_signin)}
         ${tg('s-signin-startup', 'Check pathofexile.com sign-in when PoeGoat starts (loads the site in the hidden sign-in window)', s.signin_check_at_startup)}</div>
       <div class="toggles" style="grid-template-columns:1fr">${tg('s-debug', 'Debug logging (also saves the last raw trade search to logs/last_fetch.json, seller names removed)', s.debug_logging)}</div>
