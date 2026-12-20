@@ -67,6 +67,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "tooltip_timeout_ms": 6000,
     "tooltip_move_px": 40,
     "window_title_must_contain": "",
+    "debug_logging": False,                # also save the last raw search/fetch (names redacted) to logs/
 }
 
 _SENSITIVE_KEYS = ("token", "whisper", "hideout")
@@ -142,7 +143,10 @@ class Storage:
                 (time.time(), league, qhash, json.dumps(request), json.dumps(query), search_id, total, link))
             pk = int(cur.lastrowid)
             for pos, r in enumerate(listings):
-                price = ((r.get("listing") or {}).get("price") or {})
+                if not isinstance(r, dict):
+                    continue
+                lst = r.get("listing") if isinstance(r.get("listing"), dict) else {}
+                price = lst.get("price") if isinstance(lst.get("price"), dict) else {}
                 self.db.execute("INSERT OR REPLACE INTO listings VALUES(?,?,?,?,?,?)",
                                 (pk, pos, str(r.get("id", pos)), json.dumps(strip_sensitive(r)),
                                  price.get("amount"), price.get("currency")))

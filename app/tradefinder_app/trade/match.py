@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from .modtext import mod_texts
 from .stats import STATS
 
 ParseFn = Callable[[List[str]], Dict[str, float]]
@@ -63,7 +64,7 @@ def stat_value(item: Dict[str, Any], stat_id: str, parse_lines: ParseFn,
     cache = _cache if _cache is not None else {}
     if scope not in cache:
         groups = ALL_MOD_GROUPS if scope == "pseudo" else ("explicitMods",)
-        lines = [m for g in groups for m in (item.get(g) or [])]
+        lines = [m for g in groups for m in mod_texts(item.get(g))]
         cache[scope] = parse_lines(lines)
     return _FROM_SCORER[key](cache[scope])
 

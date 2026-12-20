@@ -57,6 +57,19 @@ class TestParsing(unittest.TestCase):
         self.assertEqual(ring.price, (2.0, "divine"))
         self.assertEqual(items[1].stats["stun_flat"], 64)
 
+    def test_trade_json_with_object_mods(self):
+        # v0.3.0 bug: the live trade2 API can put objects in mod arrays -> 'dict' has no attribute 'strip'
+        obj = {"id": "x", "item": {"name": "N", "baseType": "Topaz Ring", "rarity": "Rare",
+                                   "explicitMods": ["+50 to maximum Life", {"text": "+20% to Fire Resistance"}, None, 7],
+                                   "runeMods": [{"description": "+10% to Cold Resistance"}],
+                                   "desecratedMods": [{"foo": 1}]}}
+        it = scorer.parse_trade_json(obj)[0]
+        self.assertEqual(it.stats.get("life"), 50)
+        self.assertEqual(it.stats.get("fire_res"), 20)
+        self.assertEqual(it.stats.get("cold_res"), 10)
+        stats, _ = scorer.parse_mod_lines([{"text": "+5 to Strength"}, None, ""])
+        self.assertEqual(stats, {"str": 5})
+
     def test_pob_range_and_tags(self):
         st, _ = scorer.parse_mod_lines(["{tags:chaos}{range:0.5}+(7-13)% to Chaos Resistance",
                                         "{enchant}{rune}Bonded: +20 to maximum Life",

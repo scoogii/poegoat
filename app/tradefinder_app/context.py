@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Protocol
 
-from . import GITHUB_REPO, __version__, paths
+from . import GITHUB_REPO, __version__, applog, paths
 from .pricecheck.service import PriceCheckService
 from .scoring.adapter import ScorerAdapter
 from .service import TradeFinderService
@@ -42,6 +42,7 @@ def build_context(transport: Transport, data_dir: Optional[Path] = None, *, demo
     d = Path(data_dir) if data_dir else paths.data_dir()
     d.mkdir(parents=True, exist_ok=True)
     storage = Storage(d / "tradefinder.sqlite3")
+    applog.setup(d, debug=bool(storage.get_settings().get("debug_logging")))
     sc = scorer or ScorerAdapter()
     sc.configure_refs(d / "refs")
     trade = TradeFinderService(storage, transport, sc, intervals=intervals)

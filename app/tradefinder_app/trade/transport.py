@@ -32,6 +32,20 @@ class HttpResponse:
     headers: Dict[str, str] = field(default_factory=dict)   # lower-cased names
     text: str = ""
 
+    def __post_init__(self):
+        # pywebview's evaluate_js may hand back an already-parsed JSON body: keep `text` a string.
+        if self.text is None:
+            self.text = ""
+        elif isinstance(self.text, (dict, list)):
+            self.text = json.dumps(self.text)
+        elif not isinstance(self.text, str):
+            self.text = str(self.text)
+        try:
+            self.status = int(self.status or 0)
+        except (TypeError, ValueError):
+            self.status = 0
+        self.headers = {str(k).lower(): str(v) for k, v in (self.headers or {}).items()}
+
     def json(self) -> Any:
         return json.loads(self.text) if self.text else None
 
@@ -118,9 +132,8 @@ class WebviewFetchTransport:
             if isinstance(r, dict) and r.get("done"):
                 if r.get("error"):
                     raise TransportError(f"Browser fetch failed: {r['error']}")
-                return HttpResponse(int(r.get("status", 0)),
-                                    {str(k).lower(): str(v) for k, v in (r.get("headers") or {}).items()},
-                                    r.get("body") or "")
+                hdrs = r.get("headers") if isinstance(r.get("headers"), dict) else {}
+                return HttpResponse(r.get("status", 0), hdrs, r.get("body"))
             if self.clock() > deadline:
                 raise TransportError(f"No answer from pathofexile.com after {self.timeout:.0f}s")
             self.sleep(self.poll)

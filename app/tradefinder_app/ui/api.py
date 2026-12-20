@@ -5,13 +5,17 @@ Every method returns {"ok": true, "data": ...} or {"ok": false, "error": "...", 
 """
 from __future__ import annotations
 
+import json
+import os
+import platform
+import sys
 import time
 import traceback
 from typing import Any, Dict
 
 import webbrowser
 
-from .. import GITHUB_REPO, __version__, pob
+from .. import GITHUB_REPO, __version__, applog, pob
 from ..character import CharacterSyncError
 from ..context import AppContext
 from ..pricecheck.parser import parse_item
@@ -42,8 +46,9 @@ class Api:
             kind = getattr(e, "kind", kind) if isinstance(e, TradeApiError) else kind
             return {"ok": False, "error": str(e), "kind": kind}
         except Exception as e:
+            applog.log.exception("API call %s failed", method)
             return {"ok": False, "error": f"Unexpected error: {e}", "kind": "bug",
-                    "trace": traceback.format_exc(limit=4)}
+                    "trace": applog.scrub(traceback.format_exc(limit=4))}
 
     # ------------------------------------------------------------------ state
     def _m_get_state(self) -> Dict[str, Any]:
@@ -62,6 +67,8 @@ class Api:
         s = c.trade.update_settings(values)
         if any(before.get(k) != s.get(k) for k in ("hotkey", "pricecheck_enabled", "window_title_must_contain")) and c.shell:
             s["_hotkey"] = c.shell.restart_hotkey()
+        if before.get("debug_logging") != s.get("debug_logging"):
+            applog.set_debug(bool(s.get("debug_logging")))
         if before.get("pricecheck_league") != s.get("pricecheck_league"):
             c.prices.refresh_soon()
         s.pop("account_items", None)
@@ -151,6 +158,36 @@ class Api:
         if self._ctx.shell and hasattr(self._ctx.shell, "quit_app"):
             self._ctx.shell.quit_app()
         return {"installing": True, "file": path.name}
+
+    # ------------------------------------------------------------------ diagnostics
+    def _m_diagnostics(self) -> str:
+        """Text the user can paste into a bug report. No account names, cookies, keys or listings."""
+        c = self._ctx
+        s = c.storage.get_settings()
+        safe = {k: v for k, v in s.items() if k not in ("account_name", "character_name", "account_items",
+                                                        "last_request")}
+        try:
+            import webview  # noqa: F401
+            pwv = getattr(webview, "__version__", None) or getattr(getattr(webview, "_version", None), "__version__", "?")
+        except Exception:
+            pwv = "not installed"
+        b = c.storage.active_build()
+        info = {"poegoat": __version__, "frozen": bool(getattr(sys, "frozen", False)), "python": sys.version.split()[0],
+                "os": platform.platform(), "pywebview": pwv, "demo": c.demo, "scorer": c.scorer.status(),
+                "has_build": b is not None, "build": (b or {}).get("summary"),
+                "signin": c.shell.signin_status() if c.shell else None, "prices": c.prices.status(),
+                "settings": safe, "logs": str(applog.logs_dir() or "")}
+        last = (applog.logs_dir() / "last_fetch.json") if applog.logs_dir() else None
+        info["last_fetch_saved"] = bool(last and last.is_file())
+        text = "PoeGoat diagnostics\n" + json.dumps(info, indent=1, default=str) + "\n\n--- last log lines ---\n" + applog.tail(150)
+        return applog.scrub(text)
+
+    def _m_open_logs(self) -> str:
+        d = applog.logs_dir()
+        if d and os.name == "nt":
+            os.startfile(str(d))      # noqa: S606 (opens Explorer on our own folder)
+            return "Opened the logs folder"
+        return str(d or "")
 
     def _m_open_releases(self) -> str:
         webbrowser.open(f"https://github.com/{GITHUB_REPO}/releases/latest")

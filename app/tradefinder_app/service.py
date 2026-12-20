@@ -13,6 +13,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from . import applog
 from . import character as charsync
 from . import pob
 from .scoring.adapter import ScorerAdapter, ScoreResult
@@ -23,6 +24,7 @@ from .trade.query import QueryError, SearchRequest, build_query, estimate_comple
 from .trade.ratelimit import (DEFAULT_DATA_INTERVAL, DEFAULT_FETCH_INTERVAL, DEFAULT_SEARCH_INTERVAL,
                               RateLimiter, RateLimitHalted)
 from .trade.stats import SLOTS
+from .trade.modtext import mod_text, mod_texts
 from .trade.transport import Transport, TransportError
 
 _MARKUP = re.compile(r"\[([^\]|]+)\|([^\]]+)\]")
@@ -105,7 +107,11 @@ def flag_filter_mismatches(rows: List[Row], results: List[Dict[str, Any]], body:
         listing = by_id.get(row.listing_id)
         if not listing:
             continue
-        fails = match.check_listing(body, listing, parse_lines, groups=("and",))
+        try:
+            fails = match.check_listing(body, listing, parse_lines, groups=("and",))
+        except Exception:                     # a sanity check must never fail the search
+            applog.log.exception("filter check failed for listing %s", row.listing_id)
+            continue
         if fails:
             row.filter_mismatch = fails
             row.reasons = [f"Doesn't match filter: {'; '.join(fails)}"] + list(row.reasons)
@@ -139,16 +145,32 @@ def make_row(result: Dict[str, Any], score: ScoreResult, price_ex: Optional[floa
     for key, tag in (("enchantMods", "enchant"), ("implicitMods", "implicit"), ("runeMods", "rune"),
                      ("fracturedMods", "fractured"), ("explicitMods", ""), ("desecratedMods", "desecrated"),
                      ("craftedMods", "crafted")):
-        for m in item.get(key) or []:
+        for m in mod_texts(item.get(key)):
             mods.append(clean_mod(m) + (f" ({tag})" if tag else ""))
     return Row(
-        rank=0, listing_id=str(result.get("id", "")), name=item.get("name") or "",
-        base=item.get("baseType") or item.get("typeLine") or "", rarity=str(item.get("rarity", "")),
+        rank=0, listing_id=str(result.get("id", "")), name=mod_text(item.get("name")),
+        base=mod_text(item.get("baseType")) or mod_text(item.get("typeLine")), rarity=str(item.get("rarity", "")),
         ilvl=item.get("ilvl"), corrupted=bool(item.get("corrupted")),
         price_amount=price.get("amount"), price_currency=price.get("currency"), price_ex=price_ex,
-        seller=((listing.get("account") or {}).get("name") or ""), indexed=listing.get("indexed") or "",
+        seller=mod_text((listing.get("account") or {}).get("name")), indexed=str(listing.get("indexed") or ""),
         mods=mods, score=score.score, verdict=score.verdict, summary=score.summary, reasons=score.reasons,
         fails=score.fails, scored_slot=score.slot, open_link=link, explain=score.explain)
+
+
+def unreadable_row(result: Any, err: Exception, link: str) -> Row:
+    r = result if isinstance(result, dict) else {}
+    item = r.get("item") if isinstance(r.get("item"), dict) else {}
+    price = ((r.get("listing") or {}) if isinstance(r.get("listing"), dict) else {}).get("price") or {}
+    amount = price.get("amount") if isinstance(price, dict) else None
+    return Row(rank=0, listing_id=str(r.get("id", "")), name=mod_text(item.get("name")),
+               base=mod_text(item.get("baseType")) or mod_text(item.get("typeLine")) or "?",
+               rarity=str(item.get("rarity", "")), ilvl=None, corrupted=False,
+               price_amount=amount if isinstance(amount, (int, float)) else None,
+               price_currency=str(price.get("currency")) if isinstance(price, dict) and price.get("currency") else None,
+               price_ex=None, seller="", indexed="", mods=[], score=None, verdict="",
+               summary="Couldn't read this listing; open it on the trade site to check it yourself.",
+               reasons=[f"Note: PoeGoat couldn't read this listing ({err.__class__.__name__}); not scored."],
+               fails=[], scored_slot=None, open_link=link)
 
 
 @dataclass
@@ -328,19 +350,28 @@ class TradeFinderService:
         slot = SLOTS[req.slot].scorer_slot
         rates = self._rates()
         rows = []
+        broken = 0
         for r in results:
-            sc = self.scorer.score_listing(profile, r, slot)
-            price = (r.get("listing") or {}).get("price") or {}
-            pex = self.scorer.price_in_ex(price.get("amount"), price.get("currency"), rates)
-            seller = ((r.get("listing") or {}).get("account") or {}).get("name")
-            rows.append(make_row(r, sc, pex, links.listing_link(body, league, seller, fmt)))
+            try:
+                sc = self.scorer.score_listing(profile, r, slot)
+                price = (r.get("listing") or {}).get("price") or {}
+                pex = self.scorer.price_in_ex(price.get("amount"), price.get("currency"), rates)
+                seller = mod_text(((r.get("listing") or {}).get("account") or {}).get("name"))
+                rows.append(make_row(r, sc, pex, links.listing_link(body, league, seller, fmt)))
+            except Exception as e:               # one odd listing never fails the whole search
+                broken += 1
+                applog.log.exception("could not read listing %s", r.get("id") if isinstance(r, dict) else "?")
+                rows.append(unreadable_row(r, e, links.search_link(body, league, fmt)))
+        if s.get("debug_logging"):
+            applog.dump_last_fetch({"league": league, "query": body, "total": total, "cached": from_cache,
+                                    "results": results})
         rows, dropped = filter_budget(rows, budget_in_ex(req, rates))
         mismatched = flag_filter_mismatches(rows, results, body, self.scorer.mod_parser())
         rows = rank_rows(rows)
         return {"rows": [r.to_dict() for r in rows], "total": total, "shown": len(rows), "link": search_link,
                 "cached": from_cache, "scorer": self.scorer.status(), "query": body,
                 "build_loaded": profile is not None, "over_budget_dropped": dropped,
-                "filter_mismatches": mismatched}
+                "filter_mismatches": mismatched, "unreadable": broken}
 
     # ---------------------------------------------------------------- jobs (for the UI)
     def start_search(self, request: Dict[str, Any]) -> Dict[str, Any]:
@@ -369,6 +400,7 @@ class TradeFinderService:
             except (QueryError, pob.PobError) as e:
                 job.state, job.error, job.error_kind = "error", str(e), "input"
             except Exception as e:  # keep the UI alive whatever happens
+                applog.log.exception("search failed: %s", request)
                 job.state, job.error, job.error_kind = "error", f"Unexpected error: {e!r}", "bug"
             finally:
                 self._busy.release()

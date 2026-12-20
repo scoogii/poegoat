@@ -234,7 +234,7 @@ function renderResults(){
     <p>Pick a slot and the stats you need, set a budget, then <b>Search &amp; score</b>.<br>Every listing gets a 0–10 score against your build, with the reasons spelled out.</p></div>`; return; }
   if (!r.rows.length) { box.innerHTML = `<div class="empty"><h3>No listings matched</h3><p>Lower some minimums, raise the budget, or untick "instant buyout only".</p></div>`; return; }
   const rows = r.rows.map(row => resultRow(row)).join('');
-  box.innerHTML = `<div class="results-head"><h2>${r.shown} best of ${fmt(r.total)} listings</h2><div class="meta">${r.cached ? 'cached · ' : ''}${r.over_budget_dropped ? `${r.over_budget_dropped} over budget hidden · ` : ''}${r.filter_mismatches ? `${r.filter_mismatches} not matching your stats, listed last · ` : ''}ranked by build fit, then price${r.build_loaded ? '' : ' · <b>no build loaded</b>'}</div></div><div class="result-list">${rows}</div>`;
+  box.innerHTML = `<div class="results-head"><h2>${r.shown} best of ${fmt(r.total)} listings</h2><div class="meta">${r.cached ? 'cached · ' : ''}${r.over_budget_dropped ? `${r.over_budget_dropped} over budget hidden · ` : ''}${r.filter_mismatches ? `${r.filter_mismatches} not matching your stats, listed last · ` : ''}${r.unreadable ? `${r.unreadable} couldn't be read (not scored) · ` : ''}ranked by build fit, then price${r.build_loaded ? '' : ' · <b>no build loaded</b>'}</div></div><div class="result-list">${rows}</div>`;
   $$('.result', box).forEach(el => {
     const id = el.dataset.id;
     el.querySelector('.result-main').onclick = e => { if (e.target.closest('[data-act]')) return; toggleRow(el, id); };
@@ -332,6 +332,9 @@ function renderSettings(){
     <div class="panel"><div class="panel-head"><h2>Account &amp; privacy</h2></div>
       <div class="grid2">${f('s-acct', 'Account name (optional)', `<input id="s-acct" value="${esc(s.account_name)}" placeholder="Name#1234">`)}${f('s-char', 'Character (optional)', `<input id="s-char" value="${esc(s.character_name)}">`)}</div>
       <div class="toggles" style="grid-template-columns:1fr">${tg('s-remember', 'Stay signed in between launches (WebView2 keeps its own cookies)', s.remember_signin)}</div>
+      <div class="toggles" style="grid-template-columns:1fr">${tg('s-debug', 'Debug logging (also saves the last raw trade search to logs/last_fetch.json, seller names removed)', s.debug_logging)}</div>
+      <div class="input-row" style="margin:6px 0 10px"><button class="btn btn-ghost btn-sm" type="button" id="btn-diag">Copy diagnostics</button>
+        <button class="btn btn-ghost btn-sm" type="button" id="btn-logs">Open logs folder</button></div>
       <p class="fine">The app never sees or stores your password and never reads cookies. Your PoB code, searches and price history stay in a local SQLite file. The trade API is unofficial: the app searches only when you click, at a human pace.</p></div>
     <div class="panel" id="about-panel"><div class="panel-head"><h2>About &amp; updates</h2></div>
       <p style="margin:0 0 10px">PoeGoat <b>${esc(S.state.version)}</b></p>
@@ -343,6 +346,8 @@ function renderSettings(){
   $('#s-open').value = s.open_links_in; $('#s-fmt').value = s.link_format;
   $('#btn-leagues').onclick = async () => { try { const l = await backend.call('load_leagues'); toast('Leagues on the trade site', l.map(x => x.id).join(' · '), 'info', 8000); } catch (e) { toast('Could not load leagues', e.message, 'error'); } };
   $('#btn-save-settings').onclick = saveSettings;
+  $('#btn-diag').onclick = async () => { try { copy(await backend.call('diagnostics'), 'Diagnostics copied: paste them into your bug report'); } catch (e) { toast('Could not collect diagnostics', e.message, 'error'); } };
+  $('#btn-logs').onclick = async () => { try { toast(await backend.call('open_logs'), '', 'info', 4000); } catch (e) { toast('Could not open logs', e.message, 'error'); } };
   $('#btn-update-check').onclick = () => checkUpdates(true);
   $('#btn-update-install').onclick = installUpdate;
   if (S.update) showUpdateInSettings(S.update);
@@ -383,7 +388,8 @@ async function saveSettings(){
     const s = await backend.call('save_settings', {values: {league: v('s-league').trim(), max_results: n('s-max'), cache_ttl_s: n('s-ttl'), open_links_in: v('s-open'), link_format: v('s-fmt'),
       divine_to_ex: n('s-div'), chaos_to_ex: n('s-chaos'), pricecheck_enabled: c('s-pc-on'), hotkey: v('s-hotkey').trim() || 'F1', pricecheck_league: v('s-pcl').trim() || 'auto',
       refresh_minutes: n('s-refresh'), window_title_must_contain: v('s-title'), tooltip_timeout_ms: n('s-tt'), tooltip_move_px: n('s-px'),
-      account_name: v('s-acct').trim(), character_name: v('s-char').trim(), remember_signin: c('s-remember')}});
+      account_name: v('s-acct').trim(), character_name: v('s-char').trim(), remember_signin: c('s-remember'),
+      debug_logging: c('s-debug')}});
     const hk = s._hotkey; delete s._hotkey; S.state.settings = s; $('#league-chip').textContent = s.league;
     toast('Settings saved', hk ? hk.message : '', 'ok', 3500);
   } catch (e) { toast('Could not save', e.message, 'error'); }

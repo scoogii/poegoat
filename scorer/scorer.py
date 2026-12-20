@@ -393,10 +393,36 @@ def normalise_line(raw: str, selected_variant: Optional[str] = None) -> Optional
     return line or None
 
 
+def mod_text(x: Any) -> str:
+    """One mod line from trade/PoB data as text. The live trade2 API can put objects (not strings)
+    in mod arrays, e.g. {"text": ...}; anything else becomes str(x)."""
+    if x is None:
+        return ""
+    if isinstance(x, str):
+        return x
+    if isinstance(x, dict):
+        for k in ("text", "description", "name", "value"):
+            v = x.get(k)
+            if isinstance(v, str) and v.strip():
+                return v
+        return ""
+    if isinstance(x, (list, tuple)):
+        return " ".join(mod_text(v) for v in x).strip()
+    return str(x)
+
+
+def mod_texts(lines: Any) -> List[str]:
+    if lines is None:
+        return []
+    if not isinstance(lines, (list, tuple)):
+        lines = [lines]
+    return [t for t in (mod_text(x) for x in lines) if t.strip()]
+
+
 def parse_mod_lines(lines: List[str], selected_variant: Optional[str] = None) -> Tuple[Dict[str, float], List[str]]:
     stats: Dict[str, float] = {}
     unparsed: List[str] = []
-    for raw in lines:
+    for raw in mod_texts(lines):
         line = normalise_line(raw, selected_variant)
         if not line:
             continue
@@ -571,13 +597,13 @@ def parse_trade_json(obj: Any) -> List[Item]:
         listing = r.get("listing", {}) or {}
         it = Item()
         it.source = "trade"
-        it.name = item.get("name", "") or ""
-        it.base = item.get("baseType") or item.get("typeLine", "")
+        it.name = mod_text(item.get("name", "")) or ""
+        it.base = mod_text(item.get("baseType")) or mod_text(item.get("typeLine", ""))
         it.rarity = str(item.get("rarity", "")).title()
         lines: List[str] = []
         for key in ("enchantMods", "runeMods", "implicitMods", "fracturedMods", "explicitMods",
                     "desecratedMods", "craftedMods", "mutatedMods"):
-            lines.extend(item.get(key, []) or [])
+            lines.extend(mod_texts(item.get(key)))
         it.stats, it.unparsed = parse_mod_lines(lines)
         it.mod_lines = lines
         for p in item.get("properties", []) or []:
@@ -606,7 +632,7 @@ def parse_trade_json(obj: Any) -> List[Item]:
         if price.get("amount") is not None:
             cur = CURRENCY_ALIASES.get(str(price.get("currency", "")).lower(), str(price.get("currency", "")).lower())
             it.price = (float(price["amount"]), cur)
-        it.category = category_for_base(it.base) or category_for_base(item.get("typeLine", ""))
+        it.category = category_for_base(it.base) or category_for_base(mod_text(item.get("typeLine", "")))
         items.append(it)
     return items
 
