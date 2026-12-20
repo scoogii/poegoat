@@ -64,7 +64,7 @@ class SearchRegressionTests(unittest.TestCase):
         self.assertEqual(r["unreadable"], 0)
         self.assertTrue(any(row["score"] is not None for row in r["rows"]))
         self.assertTrue(any("+10% to Cold Resistance (rune)" in m for row in r["rows"] for m in row["mods"]))
-        c.storage.close()
+        c.close()
 
     def test_job_path_reports_done_not_bug(self):
         c = ctx(TradeSite(odd_listings()))
@@ -72,7 +72,7 @@ class SearchRegressionTests(unittest.TestCase):
         job = c.trade.start_search(FORM)
         st = c.trade.job_status(job["job_id"])
         self.assertEqual(st["state"], "done", st.get("error"))
-        c.storage.close()
+        c.close()
 
     def test_ticked_stats_with_empty_min_mean_has_stat(self):
         body = build_query(SearchRequest.from_dict(FORM))
@@ -84,7 +84,7 @@ class SearchRegressionTests(unittest.TestCase):
         parse = c.scorer.mod_parser()
         for l in odd_listings():
             check_listing(body, l, parse)            # no exception, with object mods too
-        c.storage.close()
+        c.close()
 
     def test_one_unreadable_listing_does_not_fail_the_search(self):
         items = odd_listings()
@@ -100,7 +100,7 @@ class SearchRegressionTests(unittest.TestCase):
         log = (applog.logs_dir() / "poegoat.log").read_text(encoding="utf-8")
         self.assertIn("could not read listing", log)
         self.assertIn("Traceback", log)
-        c.storage.close()
+        c.close()
 
 
 class TransportCoercionTests(unittest.TestCase):
@@ -144,7 +144,7 @@ class LoggingTests(unittest.TestCase):
         c.storage.set_settings({"debug_logging": False})
         c.trade.run_search({**FORM, "max_req_level": 84})
         self.assertFalse(p.is_file())
-        c.storage.close()
+        c.close()
 
     def test_unexpected_api_error_is_logged_and_diagnostics_are_safe(self):
         c = ctx(TradeSite(listings()))
@@ -161,7 +161,7 @@ class LoggingTests(unittest.TestCase):
         self.assertIn("PoeGoat diagnostics", d)
         self.assertNotIn("SecretAccount", d)
         self.assertNotIn("SecretChar", d)
-        c.storage.close()
+        c.close()
 
 
 if __name__ == "__main__":

@@ -34,7 +34,7 @@ class QuestSpiritTests(unittest.TestCase):
         self.assertIn("28", b["text"])
         self.assertIn("Spirit looks wrong?", b["hint"])
         self.assertEqual(b["action"], "settings:s-quest-spirit")
-        c.storage.close()
+        c.close()
 
     def test_changing_the_setting_rebuilds_profile_and_scores(self):
         c = ctx()
@@ -54,7 +54,7 @@ class QuestSpiritTests(unittest.TestCase):
         r = c.scorer.score_listing(c.trade.profile(), armour, "Body Armour")
         self.assertTrue(any("spirit" in f for f in r.fails), r.fails)
         self.assertEqual(spirit_row(c.trade.character_overview())["value"], 54)
-        c.storage.close()
+        c.close()
 
     def test_bad_values_are_clamped(self):
         c = ctx()
@@ -62,7 +62,7 @@ class QuestSpiritTests(unittest.TestCase):
         self.assertEqual(s["quest_spirit"], 0)
         s = Api(c).call("save_settings", {"values": {"quest_spirit": "abc"}})["data"]
         self.assertEqual(s["quest_spirit"], 0)
-        c.storage.close()
+        c.close()
 
 
 class CharacterNameTests(unittest.TestCase):
@@ -84,14 +84,14 @@ class CharacterNameTests(unittest.TestCase):
         ov = c.trade.character_overview()
         self.assertEqual(ov["character_name"], "MyCharacter")
         self.assertIsNone(ov["character_name_warning"])
-        c.storage.close()
+        c.close()
 
     def test_state_lists_class_names_for_the_ui(self):
         c = ctx()
         st = Api(c).call("get_state")["data"]
         self.assertIn("Gemling Legionnaire", st["class_names"])
         self.assertEqual(st["settings"]["clipboard_watch"], True)
-        c.storage.close()
+        c.close()
 
 
 if __name__ == "__main__":

@@ -65,6 +65,15 @@ def setup(data_dir: Path, debug: bool = False) -> Path:
     return d
 
 
+def shutdown() -> None:
+    """Close the log file (Windows can't delete or move an open file)."""
+    h = _state["handler"]
+    if h is not None:
+        log.removeHandler(h)
+        h.close()
+    _state.update(dir=None, handler=None)
+
+
 def logs_dir() -> Optional[Path]:
     return _state["dir"]
 

@@ -63,7 +63,7 @@ class RatesTests(unittest.TestCase):
         self.assertEqual(cfg["currency_to_exalted"]["divine"], 200.0)
         c.storage.set_settings({"rates_override": True, "divine_to_ex": 120.0})
         self.assertEqual(c.trade._rates()["divine"], 120.0)
-        c.storage.close()
+        c.close()
 
 
 if __name__ == "__main__":

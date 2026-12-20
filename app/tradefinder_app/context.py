@@ -39,6 +39,13 @@ class AppContext:
     demo: bool = False
     extra: Dict[str, Any] = field(default_factory=dict)
 
+    def close(self) -> None:
+        """Release the database and log file. Safe to call more than once."""
+        try:
+            self.storage.close()
+        finally:
+            applog.shutdown()
+
 
 def build_context(transport: Transport, data_dir: Optional[Path] = None, *, demo: bool = False,
                   scorer: Optional[ScorerAdapter] = None, ninja_fetcher=None,

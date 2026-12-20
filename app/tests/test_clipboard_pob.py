@@ -35,7 +35,7 @@ class ClipboardPobTests(unittest.TestCase):
         self.api = Api(self.c)
 
     def tearDown(self):
-        self.c.storage.close()
+        self.c.close()
 
     def ask(self):
         r = self.api.call("clipboard_pob")

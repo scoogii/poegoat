@@ -242,8 +242,8 @@ class ApiTests(unittest.TestCase):
                 self.assertFalse(r["ok"])
                 self.assertEqual(r["kind"], "update")
             finally:
-                # Windows can't delete the temp dir while the SQLite file is open.
-                ctx.storage.close()
+                # Windows can't delete the temp dir while the SQLite or log file is open.
+                ctx.close()
 
 
 if __name__ == "__main__":
