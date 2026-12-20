@@ -17,6 +17,7 @@ from . import applog
 from . import character as charsync
 from . import pob
 from .scoring.adapter import ScorerAdapter, ScoreResult
+from .rates import CurrencyRates
 from .storage import Storage, strip_sensitive
 from .trade import links, match
 from .trade.client import DEFAULT_MAX_RESULTS, HARD_MAX_RESULTS, TradeApiError, TradeClient
@@ -210,6 +211,7 @@ class TradeFinderService:
         self.fetch_limiter = RateLimiter("fetch", iv["fetch"], clock=clock, sleep=sleep)
         self.data_limiter = RateLimiter("data", iv["data"], clock=clock, sleep=sleep)
         self._profile = None
+        self.rates = CurrencyRates(storage.get_settings, storage.set_settings)   # prices wired in context.py
         self._apply_rates()
 
     # ---------------------------------------------------------------- settings / build
@@ -232,9 +234,8 @@ class TradeFinderService:
         return s
 
     def _rates(self) -> Dict[str, float]:
-        s = self.settings()
-        return {"exalted": 1.0, "divine": float(s.get("divine_to_ex") or 100.0),
-                "chaos": float(s.get("chaos_to_ex") or 0.1)}
+        """{exalted, divine, chaos} in exalted, from the app's one rates source (rates.py)."""
+        return self.rates.table()
 
     def _apply_rates(self) -> None:
         for cur, rate in self._rates().items():
@@ -424,6 +425,7 @@ class TradeFinderService:
         status(f"Scoring {len(results)} listings…", None)
         profile = self.profile()
         slot = SLOTS[req.slot].scorer_slot
+        self._apply_rates()                       # live poe.ninja rates may have changed since the last search
         rates = self._rates()
         rows = []
         broken = 0

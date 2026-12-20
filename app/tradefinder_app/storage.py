@@ -46,8 +46,12 @@ CREATE TABLE IF NOT EXISTS price_checks (
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "league": "Conquerors of Wraeclast",   # ❓ confirm via 'Load leagues' / address bar (DESIGN §2)
     "max_results": 30,
-    "divine_to_ex": 100.0,                 # placeholder; user sets the current rate
+    # Currency rates come from poe.ninja automatically (rates.py). These two are used only while
+    # rates_override is ticked.
+    "rates_override": False,
+    "divine_to_ex": 100.0,
     "chaos_to_ex": 0.1,
+    "last_rates": None,                    # last live poe.ninja rates {divine, chaos, updated, league}
     "link_format": "q",                    # "q" (Format A) or "b64" (Format B)
     "open_links_in": "browser",            # "browser" or "signin" (the logged-in window)
     "cache_ttl_s": 120,

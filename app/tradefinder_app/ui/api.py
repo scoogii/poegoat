@@ -59,7 +59,8 @@ class Api:
         return {"version": __version__, "demo": c.demo, "settings": s, "slots": slots_for_ui(), "stats": stats_for_ui(),
                 "build": (b or {}).get("summary"), "has_build": b is not None, "scorer": c.scorer.status(),
                 "signin": c.shell.signin_status() if c.shell else {"open": False},
-                "prices": c.prices.status(), "now": time.time(), "class_names": CLASS_NAMES}
+                "prices": c.prices.status(), "now": time.time(), "class_names": CLASS_NAMES,
+                "rates": c.trade.rates.get()}
 
     def _m_save_settings(self, values: Dict[str, Any]) -> Dict[str, Any]:
         c = self._ctx
@@ -72,6 +73,7 @@ class Api:
         if before.get("pricecheck_league") != s.get("pricecheck_league"):
             c.prices.refresh_soon()
         s.pop("account_items", None)
+        s["_rates"] = c.trade.rates.get()
         warn = class_name_warning(s.get("character_name"))
         if warn:
             s["_warning"] = warn
@@ -152,7 +154,10 @@ class Api:
     # ------------------------------------------------------------------ price check
     def _m_prices(self) -> Dict[str, Any]:
         c = self._ctx
-        return {"status": c.prices.status(), "history": c.storage.price_checks(30)}
+        return {"status": c.prices.status(), "history": c.storage.price_checks(30), "rates": c.trade.rates.get()}
+
+    def _m_rates(self) -> Dict[str, Any]:
+        return self._ctx.trade.rates.get()
 
     def _m_prices_refresh(self) -> Dict[str, Any]:
         self._ctx.prices.refresh_soon()

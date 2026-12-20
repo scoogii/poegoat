@@ -177,13 +177,13 @@ def build_demo_context(data_dir: Path):
     ctx.shell, shell.ctx = shell, ctx
     ctx.prices.sleep = lambda s: None
     st = ctx.storage
-    st.set_settings({"divine_to_ex": 150.0, "chaos_to_ex": 12.5, "account_name": "YourAccount#1234"})
-    ctx.trade._apply_rates()
+    st.set_settings({"account_name": "YourAccount#1234"})
     ctx.trade.save_pob((DEMO / "build9.xml").read_text(encoding="utf-8"))
     ctx.trade.sync_character("account")                      # real sync code against mock account JSON
     st.set_settings({"last_synced": time.time() - 4 * 60})
     ctx.prices.refresh()
     ctx.prices.db.updated = time.time() - 7 * 60
+    ctx.trade._apply_rates()                                  # live (mock) poe.ninja rates
     now = time.time()
     for i, text in enumerate(DEMO_CHECKS):
         ctx.prices.check_text(text)

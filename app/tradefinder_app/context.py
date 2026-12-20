@@ -50,5 +50,7 @@ def build_context(transport: Transport, data_dir: Optional[Path] = None, *, demo
     trade = TradeFinderService(storage, transport, sc, intervals=intervals)
     prices = PriceCheckService(d / "ninja_cache.json", storage.get_settings, fetcher=ninja_fetcher,
                                history_sink=storage.add_price_check)
+    trade.rates.prices = prices          # budget filter, scorer and Ask Claude share these rates
+    trade._apply_rates()
     updater = Updater(__version__, GITHUB_REPO, d / "update_check.json", enabled=False if demo else None)
     return AppContext(storage=storage, trade=trade, prices=prices, scorer=sc, updater=updater, demo=demo)

@@ -287,3 +287,5 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold);bo
 .clip-banner{display:flex;align-items:center;gap:12px;margin:12px 28px 0;padding:8px 12px;border:1px solid rgba(201,164,92,.35);background:var(--gold-bg);border-radius:8px;font-size:13px}
 .clip-banner svg{width:18px;height:18px;fill:none;stroke:var(--gold2);stroke-width:1.7;flex:none}
 .clip-banner>span{flex:1}
+details.override summary{cursor:pointer;color:var(--muted);font-size:13px}
+details.override[open] summary{color:var(--text)}

@@ -12,6 +12,11 @@ function classWarning(name){
   const hit = (S.state.class_names || []).find(c => { const k = c.toLowerCase().replace(/[^a-z0-9]/g, ''); return k === n || (n.length >= 5 && c.includes(' ') && k.startsWith(n)); });
   return hit ? `"${name}" looks like a class (${hit}), not a character name. Use the name from the character select screen, e.g. MyCharacter.` : '';
 }
+function ratesLine(r){
+  if (!r) return '';
+  const src = {'poe.ninja': `poe.ninja, updated ${ago(r.updated)}`, cache: `poe.ninja (saved), from ${ago(r.updated)}`, default: 'built-in defaults until poe.ninja answers', override: 'your override'}[r.source] || r.source;
+  return `Currency rates: <b>1 div = ${fmt(r.divine, 1)} ex</b> · <b>1 chaos = ${fmt(r.chaos, r.chaos < 1 ? 3 : 2)} ex</b> <span class="dim">(${esc(src)})</span>`;
+}
 function clock(ts){ return new Date(ts*1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); }
 
 /* ---------------------------------------------------------------- backend */
@@ -310,15 +315,15 @@ function resultRow(x){
 async function renderPrices(){
   const el = $('#page-prices');
   let d; try { d = await backend.call('prices'); } catch (e) { el.innerHTML = errorCard('Price check unavailable', e.message); return; }
-  const st = d.status, hk = st.hotkey || {};
+  const st = d.status, hk = st.hotkey || {}, exDiv = (d.rates && d.rates.divine) || st.ex_per_div;
   const hist = d.history.map(h => `<tr><td class="dim">${clock(h.created_at)}</td><td><div>${esc(h.item)}</div><div class="sub">${esc(h.title)}${h.lines.length ? ' · ' + esc(h.lines[0]) : ''}</div></td>
      <td><span class="rar rar-${esc(h.rarity)}">${esc(h.rarity)}</span></td><td class="num">${h.ex != null ? (h.kind === 'unid' ? 'up to ' : '') + fmt(h.ex, h.ex < 10 ? 2 : 0) + ' ex' : '—'}</td>
-     <td class="num">${h.ex != null && st.ex_per_div ? fmt(h.ex / st.ex_per_div, 2) + ' div' : ''}</td></tr>`).join('');
+     <td class="num">${h.ex != null && exDiv ? fmt(h.ex / exDiv, 2) + ' div' : ''}</td></tr>`).join('');
   el.innerHTML = `<div class="grid">
     <div class="grid cols-3">
       <div class="panel kpi"><h2>Hotkey</h2><div class="big"><span class="keycap">${esc(hk.key || S.state.settings.hotkey)}</span> <span style="font-size:14px" class="${hk.active ? '' : 'v-warn'}">${hk.active ? 'active' : 'inactive'}</span></div>
         <div class="sub">${esc(hk.message || '')}</div><div class="sub">Works only while Path of Exile is the focused window. One key press = one Ctrl+C.</div></div>
-      <div class="panel kpi"><h2>League</h2><div class="big">${esc(st.league || '—')}</div><div class="sub">setting: ${esc(S.state.settings.pricecheck_league)} · 1 div = ${fmt(st.ex_per_div, 1)} ex</div>
+      <div class="panel kpi"><h2>League</h2><div class="big">${esc(st.league || '—')}</div><div class="sub">setting: ${esc(S.state.settings.pricecheck_league)} · 1 div = ${fmt(exDiv, 1)} ex${d.rates && d.rates.source === 'override' ? ' (override)' : ''}</div>
         <div class="sub">${fmt(st.n_exchange)} currency-like items · ${fmt(st.n_uniques)} uniques</div></div>
       <div class="panel kpi"><h2>Last price refresh</h2><div class="big">${st.updated ? ago(st.updated) : (st.refreshing ? 'downloading…' : 'not loaded')}</div>
         <div class="sub">${st.from_cache ? 'from cache · ' : ''}poe.ninja every ${S.state.settings.refresh_minutes} min (ETag cached)</div>
@@ -353,8 +358,12 @@ function renderSettings(){
       <div class="grid2">${f('s-open', 'Open trade links in', `<select id="s-open"><option value="browser">My default browser</option><option value="signin">The sign-in window</option></select>`)}
       ${f('s-fmt', 'Link format', `<select id="s-fmt"><option value="q">Readable (?q=)</option><option value="b64">Short (PoB style)</option></select>`)}</div></div>
     <div class="panel"><div class="panel-head"><h2>Currency rates</h2></div>
-      <div class="grid2">${f('s-div', '1 Divine = … Exalted', `<input id="s-div" type="number" step="any" value="${s.divine_to_ex}">`)}${f('s-chaos', '1 Chaos = … Exalted', `<input id="s-chaos" type="number" step="any" value="${s.chaos_to_ex}">`)}</div>
-      <p class="fine">Used to compare prices listed in different currencies. Price Check shows poe.ninja's live rate: 1 div = ${fmt(S.state.prices.ex_per_div, 1)} ex.</p></div>
+      <p style="margin:0 0 8px" id="rates-line">${ratesLine(S.state.rates)}</p>
+      <p class="fine" style="margin-top:0">Used by the budget filter, the scores' price efficiency, prices shown in ex and Ask Claude. Refreshed with the price-check data.</p>
+      <details class="override" ${s.rates_override ? 'open' : ''}><summary>Override</summary>
+        <div class="toggles" style="grid-template-columns:1fr;margin-top:8px">${tg('s-rates-ovr', 'Use my own rates instead of poe.ninja', s.rates_override)}</div>
+        <div class="grid2">${f('s-div', '1 Divine = … Exalted', `<input id="s-div" type="number" step="any" min="0" value="${s.divine_to_ex}">`)}${f('s-chaos', '1 Chaos = … Exalted', `<input id="s-chaos" type="number" step="any" min="0" value="${s.chaos_to_ex}">`)}</div>
+      </details></div>
     <div class="panel"><div class="panel-head"><h2>Price check</h2></div>
       <div class="toggles" style="grid-template-columns:1fr">${tg('s-pc-on', 'Enable the in-game price check hotkey', s.pricecheck_enabled)}</div>
       <div class="grid2">${f('s-hotkey', 'Hotkey', `<input id="s-hotkey" value="${esc(s.hotkey)}">`, 'e.g. F1, F2, ctrl+d, alt+q. Avoid Ctrl+D if you use Exiled Exchange 2.')}
@@ -428,12 +437,13 @@ async function saveSettings(){
   const v = id => $('#' + id).value, n = id => Number($('#' + id).value), c = id => $('#' + id).checked;
   try {
     const s = await backend.call('save_settings', {values: {league: v('s-league').trim(), max_results: n('s-max'), cache_ttl_s: n('s-ttl'), open_links_in: v('s-open'), link_format: v('s-fmt'),
-      divine_to_ex: n('s-div'), chaos_to_ex: n('s-chaos'), pricecheck_enabled: c('s-pc-on'), hotkey: v('s-hotkey').trim() || 'F1', pricecheck_league: v('s-pcl').trim() || 'auto',
+      rates_override: c('s-rates-ovr'), divine_to_ex: n('s-div'), chaos_to_ex: n('s-chaos'), pricecheck_enabled: c('s-pc-on'), hotkey: v('s-hotkey').trim() || 'F1', pricecheck_league: v('s-pcl').trim() || 'auto',
       refresh_minutes: n('s-refresh'), window_title_must_contain: v('s-title'), tooltip_timeout_ms: n('s-tt'), tooltip_move_px: n('s-px'),
       account_name: v('s-acct').trim(), character_name: v('s-char').trim(), remember_signin: c('s-remember'),
       signin_check_at_startup: c('s-signin-startup'), quest_spirit: n('s-quest-spirit'), clipboard_watch: c('s-clip'),
       debug_logging: c('s-debug')}});
-    const hk = s._hotkey, warn = s._warning; delete s._hotkey; delete s._warning; S.state.settings = s; $('#league-chip').textContent = s.league;
+    const hk = s._hotkey, warn = s._warning; if (s._rates) { S.state.rates = s._rates; const rl = $('#rates-line'); if (rl) rl.innerHTML = ratesLine(s._rates); }
+    delete s._hotkey; delete s._warning; delete s._rates; S.state.settings = s; $('#league-chip').textContent = s.league;
     S.character = null;                         // quest Spirit / name may change the Character page
     toast('Settings saved', hk ? hk.message : '', 'ok', 3500);
     if (warn) toast('Check the character name', warn, 'warn', 9000);
