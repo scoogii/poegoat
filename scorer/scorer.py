@@ -2032,6 +2032,428 @@ def cmd_refs(args):
                 print(f"! not found: {path}")
 
 
+# =============================================================================
+# What-if plan simulator
+# =============================================================================
+PLAN_SLOTS = [s for s in GEAR_SLOTS if s != "Weapon 1 Swap"]      # the swap set doesn't add stats
+ELE_KEYS = ("fire", "cold", "light")
+ATTRS = (("str", "Str"), ("dex", "Dex"), ("int", "Int"))
+_JEWELLERY_ARMOUR = ["Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt"]
+# Where a missing stat can come from (explicit mods; heuristic, PoE2 1.0).
+CAN_CARRY = {
+    "fire_res": _JEWELLERY_ARMOUR, "cold_res": _JEWELLERY_ARMOUR, "light_res": _JEWELLERY_ARMOUR,
+    "chaos_res": _JEWELLERY_ARMOUR, "str": _JEWELLERY_ARMOUR, "dex": _JEWELLERY_ARMOUR, "int": _JEWELLERY_ARMOUR,
+    "spirit": ["Body Armour", "Amulet"], "life": _JEWELLERY_ARMOUR,
+}
+PLAN_STAT_ALIASES = {
+    "lightning_res": "light_res", "lightning": "light_res", "light": "light_res", "light_res": "light_res",
+    "fire": "fire_res", "fire_res": "fire_res", "cold": "cold_res", "cold_res": "cold_res",
+    "chaos": "chaos_res", "chaos_res": "chaos_res", "life": "life", "mana": "mana", "spirit": "spirit",
+    "str": "str", "strength": "str", "dex": "dex", "dexterity": "dex", "int": "int", "intelligence": "int",
+    "armour": "defence", "evasion": "defence", "defence": "defence", "es": "es", "energy_shield": "es",
+}
+_SLOT_ALIASES = {"ring1": "Ring 1", "ring 1": "Ring 1", "ring2": "Ring 2", "ring 2": "Ring 2", "amulet": "Amulet",
+                 "amu": "Amulet", "belt": "Belt", "helmet": "Helmet", "helm": "Helmet", "body": "Body Armour",
+                 "body armour": "Body Armour", "body armor": "Body Armour", "chest": "Body Armour",
+                 "gloves": "Gloves", "boots": "Boots", "weapon": "Weapon 1", "weapon 1": "Weapon 1",
+                 "weapon1": "Weapon 1", "weapon 1 swap": "Weapon 1 Swap"}
+STAT_NAME = {"fire_res": "fire res", "cold_res": "cold res", "light_res": "lightning res", "chaos_res": "chaos res",
+             "str": "Str", "dex": "Dex", "int": "Int", "spirit": "Spirit", "life": "life", "mana": "mana",
+             "defence": "armour/evasion", "es": "energy shield"}
+
+
+class PlanError(ValueError):
+    pass
+
+
+def plan_slot(name: Any) -> str:
+    n = re.sub(r"\s+", " ", str(name or "")).strip()
+    if n in GEAR_SLOTS:
+        return n
+    s = _SLOT_ALIASES.get(n.lower())
+    if not s:
+        raise PlanError(f"unknown slot {name!r} (use e.g. 'Ring 1', 'Amulet', 'Body Armour')")
+    return s
+
+
+def _plan_item(obj: Any, slot: str) -> Item:
+    if isinstance(obj, Item):
+        return obj
+    if isinstance(obj, dict):
+        items = parse_trade_json(obj)
+        if not items:
+            raise PlanError(f"{slot}: the listing JSON has no item")
+        it = items[0]
+    elif isinstance(obj, str) and obj.strip():
+        it = parse_item_text(obj, source="plan")
+    else:
+        raise PlanError(f"{slot}: item must be item text, trade-listing JSON or null")
+    if not it.category:
+        it.category = SLOT_TO_CATEGORY.get(slot)
+    return it
+
+
+def _copy_item(it: Item) -> Item:
+    import copy as _copy
+    c = _copy.copy(it)
+    c.stats, c.props, c.reqs = dict(it.stats), dict(it.props), dict(it.reqs)
+    return c
+
+
+def normalise_changes(changes: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Plan JSON -> [{kind: item|rune|stat, ...}] with parsed items. Raises PlanError on bad input."""
+    out, notes = [], []
+    if isinstance(changes, dict):
+        changes = changes.get("changes", [])
+    for i, ch in enumerate(changes or []):
+        if not isinstance(ch, dict):
+            raise PlanError(f"change #{i + 1} must be an object")
+        label = ch.get("label")
+        if "slot" in ch and ("rune_add" in ch or "rune_remove" in ch):
+            slot = plan_slot(ch["slot"])
+            add, _ = parse_mod_lines([ch["rune_add"]]) if ch.get("rune_add") else ({}, [])
+            rem, _ = parse_mod_lines([ch["rune_remove"]]) if ch.get("rune_remove") else ({}, [])
+            if not add and not rem:
+                raise PlanError(f"{slot}: couldn't read the rune mod {ch.get('rune_add') or ch.get('rune_remove')!r}")
+            delta = {k: add.get(k, 0) - rem.get(k, 0) for k in set(add) | set(rem)}
+            txt = " / ".join(x for x in (f"remove {ch['rune_remove']}" if ch.get("rune_remove") else "",
+                                         f"add {ch['rune_add']}" if ch.get("rune_add") else "") if x)
+            out.append({"i": i, "kind": "rune", "slot": slot, "delta": delta, "label": label or f"{slot} rune: {txt}"})
+        elif "slot" in ch:
+            slot = plan_slot(ch["slot"])
+            it = None if ch.get("item") is None else _plan_item(ch["item"], slot)
+            if slot == "Weapon 1 Swap":
+                notes.append("Weapon 1 Swap is the inactive weapon set: it doesn't change your stats")
+            out.append({"i": i, "kind": "item", "slot": slot, "item": it,
+                        "label": label or (f"{slot} → {it.label}" if it else f"remove {slot}")})
+        else:
+            raw = ch.get("stats") if isinstance(ch.get("stats"), dict) else {k: v for k, v in ch.items() if k != "label"}
+            stats = {}
+            for k, v in raw.items():
+                key = PLAN_STAT_ALIASES.get(str(k).lower().replace(" ", "_"))
+                if not key:
+                    raise PlanError(f"unknown stat {k!r} in change #{i + 1}")
+                try:
+                    stats[key] = stats.get(key, 0) + float(v)
+                except (TypeError, ValueError):
+                    raise PlanError(f"{k}: {v!r} is not a number")
+            out.append({"i": i, "kind": "stat", "stats": stats,
+                        "label": label or ", ".join(f"{v:+g} {STAT_NAME.get(k, k)}" for k, v in stats.items())})
+    seen: Dict[str, int] = {}
+    for c in out:
+        if c["kind"] == "item":
+            if c["slot"] in seen:
+                raise PlanError(f"two items for {c['slot']} (changes #{seen[c['slot']] + 1} and #{c['i'] + 1}); keep one")
+            seen[c["slot"]] = c["i"]
+    return out, notes
+
+
+def apply_plan_slots(p: Profile, changes: List[Dict[str, Any]]) -> Tuple[Dict[str, Optional[Item]], Dict[str, float]]:
+    """Cumulative result of the changes, order-independent: items first, then runes, then tweaks."""
+    slots: Dict[str, Optional[Item]] = dict(p.slots)
+    for c in changes:
+        if c["kind"] == "item":
+            slots[c["slot"]] = c["item"]
+    for c in changes:
+        if c["kind"] == "rune":
+            it = slots.get(c["slot"])
+            if it is None:
+                it = Item()
+                it.base, it.category = "(empty)", SLOT_TO_CATEGORY.get(c["slot"])
+            it = _copy_item(it)
+            for k, v in c["delta"].items():
+                it.stats[k] = it.stats.get(k, 0) + v
+            slots[c["slot"]] = it
+    tweaks: Dict[str, float] = {}
+    for c in changes:
+        if c["kind"] == "stat":
+            for k, v in c["stats"].items():
+                tweaks[k] = tweaks.get(k, 0) + v
+    return slots, tweaks
+
+
+def plan_sheet(p: Profile, slots: Dict[str, Optional[Item]], tweaks: Dict[str, float]) -> Dict[str, Any]:
+    """Every total that matters for hard constraints, recomputed from PoB's totals + per-slot deltas."""
+    d: Dict[str, float] = {}
+    new_items = []
+    for slot in PLAN_SLOTS:
+        old, new = p.slots.get(slot), slots.get(slot)
+        if old is new:
+            continue
+        eo, en = effective(old, slot, p), effective(new, slot, p)
+        for k in set(eo) | set(en):
+            d[k] = d.get(k, 0) + en.get(k, 0) - eo.get(k, 0)
+        if new is not None:
+            new_items.append((slot, new))
+    t = lambda k: tweaks.get(k, 0.0)
+    inc = p.life_inc
+    sheet: Dict[str, Any] = {}
+    sheet["life"] = p.s("Life") + d.get("life_eff", 0) + d.get("str", 0) * CONFIG["str_life_per_point"] * (1 + inc / 100) + t("life")
+    sheet["defence"] = p.defence_total + d.get("defence_eff", 0) + t("defence")
+    sheet["es"] = p.s("EnergyShield") + d.get("es", 0) + t("es")
+    sheet["mana"] = p.s("Mana") + d.get("mana", 0) + t("mana")
+    for ele in ELE_KEYS:
+        cap = p.res_cap(ele)
+        u = p.res_uncapped(ele) + d.get(f"{ele}_res", 0) + t(f"{ele}_res")
+        sheet[f"{ele}_res"] = {"uncapped": u, "cap": cap, "value": min(u, cap), "overcap": max(0.0, u - cap)}
+    ccap = p.res_cap("chaos")
+    cu = p.s("ChaosResist") + p.s("ChaosResistOverCap") + d.get("chaos_res", 0) + t("chaos_res")
+    sheet["chaos_res"] = {"uncapped": cu, "cap": ccap, "value": min(cu, ccap), "overcap": max(0.0, cu - ccap)}
+    red_total = sum(it.stats.get("attr_req_reduction", 0) for s, it in p.slots.items() if s in PLAN_SLOTS and it)
+    red_new = red_total + d.get("attr_req_reduction", 0)
+    for a, pk in ATTRS:
+        req = p.s("Req" + pk)
+        base_req = req / (1 - red_total / 100) if red_total < 100 else req
+        req_new = base_req * (1 - red_new / 100) if red_new < 100 else 0.0
+        gear_req = max([it.reqs.get(a, 0) for _, it in new_items] or [0])
+        sheet[a] = {"value": p.s(pk) + d.get(a, 0) + t(a), "req": max(req_new, gear_req), "req_gems": req_new}
+    sheet["spirit"] = {"value": p.spirit_available + d.get("spirit", 0) + t("spirit"), "reserved": p.spirit_reserved,
+                       "quest_bonus": getattr(p, "spirit_bonus", None) or (0 if getattr(p, "spirit_bonus", None) is not None
+                                                                           else CONFIG["spirit_not_in_pob"])}
+    sheet["_offence"] = {k: d.get(k, 0) for k in OFFENCE_KEYS + MISC_KEYS if abs(d.get(k, 0)) > 1e-9}
+    sheet["_new_items"] = [(s, it) for s, it in new_items]
+    return sheet
+
+
+def _flat(sheet: Dict[str, Any]) -> Dict[str, float]:
+    """Comparable numbers of a sheet (uncapped res, attribute values, spirit available)."""
+    out = {}
+    for k, v in sheet.items():
+        if k.startswith("_"):
+            continue
+        out[k] = v["uncapped"] if isinstance(v, dict) and "uncapped" in v else (v["value"] if isinstance(v, dict) else v)
+    return out
+
+
+def sheet_delta(a: Dict[str, Any], b: Dict[str, Any]) -> Dict[str, float]:
+    fa, fb = _flat(a), _flat(b)
+    return {k: round(fb[k] - fa[k], 2) for k in fa if abs(fb[k] - fa[k]) >= 0.5}
+
+
+def plan_violations(p: Profile, before: Dict[str, Any], after: Dict[str, Any]) -> List[Dict[str, Any]]:
+    v: List[Dict[str, Any]] = []
+
+    def add(stat, kind, value, required, text, before_short):
+        short = required - value
+        v.append({"stat": stat, "kind": kind, "value": round(value, 1), "required": round(required, 1),
+                  "shortfall": round(short, 1), "text": text,
+                  "pre_existing": before_short > 0.5, "worse": short > before_short + 0.5,
+                  "new": before_short <= 0.5})
+    for ele in ELE_KEYS:
+        r, b = after[f"{ele}_res"], before[f"{ele}_res"]
+        if r["uncapped"] < r["cap"] - 0.5:
+            need = r["cap"] - r["uncapped"]
+            add(f"{ele}_res", "res", r["uncapped"], r["cap"],
+                f"{ELE_NAME[ele]} {r['uncapped']:.0f}%: needs +{need:.0f} (cap {r['cap']:.0f}%)",
+                b["cap"] - b["uncapped"])
+    for a, pk in ATTRS:
+        r, b = after[a], before[a]
+        if r["value"] < r["req"] - 0.5:
+            add(a, "attr", r["value"], r["req"],
+                f"{pk} {r['value']:.0f}/{r['req']:.0f}: needs +{r['req'] - r['value']:.0f} "
+                f"(gems or gear needing more {pk} stop working)", b["req"] - b["value"])
+    sp, bsp = after["spirit"], before["spirit"]
+    if sp["value"] < sp["reserved"] - 0.5:
+        add("spirit", "spirit", sp["value"], sp["reserved"],
+            f"Spirit {sp['value']:.0f} vs {sp['reserved']:.0f} reserved: needs +{sp['reserved'] - sp['value']:.0f} "
+            f"(persistent skills switch off)", bsp["reserved"] - bsp["value"])
+    for slot, it in after["_new_items"]:
+        for a, pk in ATTRS:
+            need = it.reqs.get(a, 0)
+            if need and after[a]["value"] < need - 0.5:
+                v.append({"stat": a, "kind": "equip", "slot": slot, "value": round(after[a]["value"], 1),
+                          "required": need, "shortfall": round(need - after[a]["value"], 1),
+                          "text": f"{it.label} needs {need:.0f} {pk}; you'd have {after[a]['value']:.0f} (can't equip)",
+                          "pre_existing": False, "worse": True, "new": True})
+        lvl = it.reqs.get("level")
+        if lvl and lvl > p.level:
+            v.append({"stat": "level", "kind": "level", "slot": slot, "value": p.level, "required": lvl,
+                      "shortfall": lvl - p.level, "text": f"{it.label} needs level {lvl:.0f} (you are {p.level})",
+                      "pre_existing": False, "worse": True, "new": True})
+    return v
+
+
+def _plan_points(p: Profile, before, after, weights) -> List[Contribution]:
+    cs: List[Contribution] = []
+    dl = after["life"] - before["life"]
+    if abs(dl) >= 0.5:
+        cs.append(Contribution("life", weights["life_eff"] * dl, f"Life {before['life']:,.0f} → {after['life']:,.0f} ({dl:+.0f})"))
+    dd = after["defence"] - before["defence"]
+    if abs(dd) >= 1:
+        cs.append(Contribution("defence", weights["defence_eff"] * dd,
+                               f"Armour/evasion {before['defence']:,.0f} → {after['defence']:,.0f} ({dd:+.0f})"))
+    de = after["es"] - before["es"]
+    if abs(de) >= 0.5:
+        cs.append(Contribution("es", weights["es"] * de, f"Energy shield {de:+.0f}"))
+    buf = CONFIG["overcap_buffer"]
+    for ele in ELE_KEYS:
+        b, a = before[f"{ele}_res"], after[f"{ele}_res"]
+        if abs(a["uncapped"] - b["uncapped"]) < 0.5:
+            continue
+        cap = a["cap"]
+        pts = (weights["ele_res_to_cap"] * (min(a["uncapped"], cap) - min(b["uncapped"], cap)) +
+               weights["ele_res_overcap"] * (_clamp(a["uncapped"], cap, cap + buf) - _clamp(b["uncapped"], cap, cap + buf)))
+        cs.append(Contribution(f"{ele}_res", pts, f"{ELE_NAME[ele].title()} res {b['uncapped']:.0f}% → {a['uncapped']:.0f}% "
+                               f"uncapped ({a['value']:.0f}% capped" + (f", +{a['overcap']:.0f} over)" if a["overcap"] else ")")))
+    b, a = before["chaos_res"]["uncapped"], after["chaos_res"]["uncapped"]
+    if abs(a - b) >= 0.5:
+        soft, cap = CONFIG["chaos_soft_target"], before["chaos_res"]["cap"]
+        val = lambda x: weights["chaos_res_low"] * min(x, soft) + weights["chaos_res_high"] * _clamp(x - soft, 0, cap - soft)
+        cs.append(Contribution("chaos_res", val(a) - val(b), f"Chaos res {b:.0f}% → {min(a, cap):.0f}%"))
+    for k, pk in ATTRS:
+        b, a = before[k], after[k]
+        if abs(a["value"] - b["value"]) < 0.5 and abs(a["req"] - b["req"]) < 0.5:
+            continue
+        pts = (weights["attr_deficit"] * (max(0, b["req"] - b["value"]) - max(0, a["req"] - a["value"]))
+               + weights["attr_surplus"] * (max(0, a["value"] - a["req"]) - max(0, b["value"] - b["req"])))
+        cs.append(Contribution(k, pts, f"{pk} {b['value']:.0f} → {a['value']:.0f} (needs {a['req']:.0f})"))
+    ds = after["spirit"]["value"] - before["spirit"]["value"]
+    if abs(ds) >= 0.5:
+        cs.append(Contribution("spirit", weights["spirit"] * ds,
+                               f"Spirit {before['spirit']['value']:.0f} → {after['spirit']['value']:.0f} "
+                               f"(reserved {after['spirit']['reserved']:.0f})"))
+    dm = after["mana"] - before["mana"]
+    if abs(dm) >= 0.5:
+        cs.append(Contribution("mana", weights["mana"] * dm, f"Mana {dm:+.0f}"))
+    for k, dv in after["_offence"].items():
+        if k in weights and abs(weights[k] * dv) >= 0.5:
+            cs.append(Contribution(k, weights[k] * dv, f"{STAT_LABEL.get(k, k)} {dv:+g}"))
+    return cs
+
+
+def plan_fixes(p: Profile, violations: List[Dict[str, Any]], slots: Dict[str, Optional[Item]],
+               changed: set, bench: Optional[Benchmark] = None) -> List[Dict[str, Any]]:
+    """For each violation: the slots that could carry the missing stat, weakest first."""
+    out = []
+    for v in violations:
+        stat = v["stat"] if v["kind"] != "equip" else v["stat"]
+        cands = CAN_CARRY.get(stat)
+        if not cands or v["kind"] == "level":
+            continue
+        need = max(1.0, v["shortfall"])
+        ranked = []
+        for slot in cands:
+            it = slots.get(slot)
+            has = it.stats.get(stat, 0) if it else 0.0
+            cov = bench.coverage(it, slot) if bench else None
+            life = it.stats.get("life", 0) if it else 0.0
+            ranked.append((slot in changed, has, cov if cov is not None else 1.0, life, slot, it))
+        ranked.sort(key=lambda r: (r[0], r[1], r[2], r[3]))
+        sug = []
+        for changed_slot, has, cov, life, slot, it in ranked[:3]:
+            target = has + need
+            keep = []
+            try:
+                lines, _q = slot_needs(p, slot, bench)
+                keep = [l for l in lines if re.search(r"res|Str|Dex|Int|spirit", l) and STAT_NAME.get(stat, stat).split()[0] not in l][:2]
+            except Exception:
+                pass
+            text = (f"{slot}: now {has:.0f} {STAT_NAME.get(stat, stat)}"
+                    f"{' (' + it.label + ')' if it else ' (empty)'} — look for {target:.0f}+")
+            sug.append({"slot": slot, "has": has, "target": round(target), "text": text, "keep": keep,
+                        "search": {"slot": slot, "stats": {stat: round(target)}}})
+        extra = []
+        if stat in ("fire_res", "cold_res", "light_res"):
+            extra.append(f"or socket a {RUNE_FOR[stat[:-4]]} in a helmet/body/gloves/boots/weapon socket")
+        if stat in ("str", "dex", "int"):
+            extra.append(f"or allocate {STAT_NAME[stat]} passive nodes")
+        if stat == "spirit":
+            extra.append("or drop a persistent skill; if PoB misses quest Spirit, raise the quest Spirit setting")
+        out.append({"violation": v["text"], "stat": stat, "need": round(need), "slots": sug, "other": extra})
+    return out
+
+
+def simulate_plan(p: Profile, changes: List[Dict[str, Any]], weights: Optional[Dict[str, float]] = None,
+                  bench: Optional[Benchmark] = None) -> Dict[str, Any]:
+    """Apply slot changes / rune swaps / stat tweaks cumulatively and recompute the character's totals.
+
+    changes: [{slot, item: text|listing JSON|None}, {slot, rune_add|rune_remove: mod text},
+              {stat: delta} or {stats: {stat: delta}}, ...]. Order does not matter.
+    Returns before/after sheets, violations (with shortfalls), per-change deltas, a 0-10 score with
+    reasons and fix suggestions. Stat tweaks are added to the totals as given."""
+    norm, notes = normalise_changes(changes)
+    if weights is None:
+        weights, _ = derive_weights(p)
+    before = plan_sheet(p, p.slots, {})
+    slots, tweaks = apply_plan_slots(p, norm)
+    after = plan_sheet(p, slots, tweaks)
+    per_change = []
+    for c in norm:
+        s1, t1 = apply_plan_slots(p, [c])
+        per_change.append({"index": c["i"], "label": c["label"], "kind": c["kind"],
+                           "slot": c.get("slot"), "delta": sheet_delta(before, plan_sheet(p, s1, t1))})
+    viol = plan_violations(p, before, after)
+    blocking = [v for v in viol if v["new"] or v["worse"]]
+    contribs = _plan_points(p, before, after, weights)
+    points = sum(c.pts for c in contribs)
+    raw = 5 + 5 * math.tanh(points / CONFIG["score_scale"])
+    score = raw
+    if blocking:
+        score = max(0.0, min(raw, CONFIG["fail_cap"]) - 0.25 * (len(blocking) - 1))
+    reasons = [f"{c.text} → {c.pts:+.0f} pts" for c in sorted(contribs, key=lambda c: -abs(c.pts))]
+    reasons += [f"FAIL: {v['text']}" for v in blocking]
+    reasons += [f"Already short before this plan: {v['text']}" for v in viol if v["pre_existing"] and not v["worse"]]
+    changed = {c["slot"] for c in norm if c.get("slot")}
+    clean = lambda sh: {k: v for k, v in sh.items() if not k.startswith("_")}
+    return {"before": clean(before), "after": clean(after), "delta": sheet_delta(before, after),
+            "changes": per_change, "violations": viol, "blocking": len(blocking),
+            "ok": not blocking, "score": round(score, 1), "raw_score": round(raw, 2), "points": round(points, 1),
+            "reasons": reasons, "fixes": plan_fixes(p, viol, slots, changed, bench), "notes": notes,
+            "quest_spirit": before["spirit"]["quest_bonus"]}
+
+
+def plan_report(r: Dict[str, Any]) -> str:
+    b, a = r["before"], r["after"]
+    lines = [f"Plan score {r['score']:.1f}/10 — {'OK, no new violations' if r['ok'] else str(r['blocking']) + ' violation(s)'}", ""]
+    lines.append(f"{'stat':<16}{'before':>10}{'after':>10}")
+    for k in ("life", "defence", "es", "mana"):
+        lines.append(f"{STAT_NAME.get(k, k):<16}{b[k]:>10,.0f}{a[k]:>10,.0f}")
+    for k in ("fire_res", "cold_res", "light_res", "chaos_res"):
+        lines.append(f"{STAT_NAME[k]:<16}{b[k]['uncapped']:>9.0f}%{a[k]['uncapped']:>9.0f}%  (cap {a[k]['cap']:.0f})")
+    for k, pk in ATTRS:
+        lines.append(f"{pk:<16}{b[k]['value']:>10.0f}{a[k]['value']:>10.0f}  (needs {a[k]['req']:.0f})")
+    lines.append(f"{'Spirit':<16}{b['spirit']['value']:>10.0f}{a['spirit']['value']:>10.0f}  (reserved {a['spirit']['reserved']:.0f})")
+    lines.append("\nChanges:")
+    for c in r["changes"]:
+        lines.append(f"  {c['index'] + 1}. {c['label']}: " + (", ".join(f"{k} {v:+g}" for k, v in c["delta"].items()) or "no stat change"))
+    if r["violations"]:
+        lines.append("\nViolations:")
+        for v in r["violations"]:
+            tag = "NEW" if v["new"] else ("WORSE" if v["worse"] else "already")
+            lines.append(f"  [{tag}] {v['text']}")
+    if r["fixes"]:
+        lines.append("\nFixes:")
+        for f in r["fixes"]:
+            lines.append(f"  {f['violation']}")
+            for s in f["slots"]:
+                lines.append(f"    - {s['text']}")
+            for o in f["other"]:
+                lines.append(f"    - {o}")
+    lines.append("\nWhy:")
+    lines += [f"  - {x}" for x in r["reasons"][:12]]
+    return "\n".join(lines)
+
+
+def cmd_plan(args):
+    p, weights, _, bench = build_context(args)
+    src = args.plan
+    if src == "-":
+        text = sys.stdin.read()
+    else:
+        with open(src, encoding="utf-8") as f:
+            text = f.read()
+    try:
+        plan = json.loads(text)
+    except ValueError as e:
+        raise ValueError(f"plan file is not JSON: {e}")
+    r = simulate_plan(p, plan, weights, bench)
+    print(header(p))
+    print()
+    print(plan_report(r))
+    if args.json:
+        print(json.dumps(r, indent=2, default=str))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Rate PoE2 items 0-10 against your PoB build.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2068,6 +2490,13 @@ def main(argv=None):
     sp.add_argument("--out", help="write one query JSON per slot into this folder")
     sp.add_argument("--no-queries", action="store_true", help="don't print query JSON")
     sp.set_defaults(func=cmd_needs)
+
+    sp = sub.add_parser("plan", help="what-if: apply several changes at once and recheck caps/attributes/spirit")
+    common(sp)
+    sp.add_argument("plan", help='plan JSON file ("-" = stdin): [{"slot": "Ring 1", "item": "<item text>"}, '
+                                 '{"slot": "Helmet", "rune_add": "+12% to Lightning Resistance"}, {"lightning_res": 10}]')
+    sp.add_argument("--json", action="store_true", help="also print the full JSON result")
+    sp.set_defaults(func=cmd_plan)
 
     sp = sub.add_parser("similar", help="find/aggregate builds like yours; caches refs/similar_<date>.json")
     sp.add_argument("--pob", required=True)
