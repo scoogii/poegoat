@@ -6,7 +6,9 @@ A Windows companion app for **Path of Exile 2**:
 
 - **Price check:** hover an item in game, press **F1**, and see its poe.ninja price in a small tooltip.
 - **Trade Finder:** search the official trade site and get every listing scored **0–10 against your own Path of Building build**, with the reasons.
-- **Character:** your build at a glance, with blockers (uncapped resistances, missing attributes) and a shopping list per gear slot.
+- **What-if plans:** add listings to a **Plan** and see your whole character before → after: every resistance, Str/Dex/Int against requirements, Spirit against what you reserve. Violations come with **Find fix** searches.
+- **Ask Claude** *(optional, bring your own API key)*: ask "What should I upgrade next?" and Claude reads your build, runs real trade searches through your signed-in window, checks every suggestion with the plan simulator, and shows scored listings you can open. You always click buy yourself.
+- **Character:** your build at a glance, with blockers (uncapped resistances, missing attributes, Spirit) and a shopping list per gear slot.
 
 PoeGoat installs per user (no admin), shows up in the Start menu, and **updates itself** from this repository's Releases.
 
@@ -28,9 +30,19 @@ PoeGoat installs per user (no admin), shows up in the Start menu, and **updates 
 ### 2. First run
 
 1. **Add your build.** In Path of Building: *Import/Export Build → Generate → Copy*. In PoeGoat: **Sync character → Paste new PoB code**, paste, and click **Use this PoB code**. PoeGoat starts empty: it has no build, account or reference builds until you add your own.
-2. **Sign in to pathofexile.com yourself** (only needed for Trade Finder). Click **Open sign-in window** (bottom left) and log in there, completing any Cloudflare check. PoeGoat never sees or stores your password; searches run inside that window with your own session.
+2. **Sign in to pathofexile.com yourself** (only needed for Trade Finder and Ask Claude's searches). Click **Open sign-in window** (bottom left) and log in there, completing any Cloudflare check. The window hides itself once you're signed in and the dot turns green; closing it with X only hides it. You stay signed in between launches. PoeGoat never sees or stores your password; searches run inside that window with your own session. **Sign out** is next to the button.
 3. **Price check:** play PoE2 in *windowed* or *borderless fullscreen*, hover an item, press **F1**. Change the key in **Settings** if F1 is taken. If you run PoE2 as administrator, run PoeGoat as administrator too.
 4. Optional: in **Character**, add a few reference builds (PoB codes of builds like yours) so it can compare your stats.
+5. If your Spirit looks too low: PoB exports often miss the +100 Spirit from campaign quests. PoeGoat adds it by default (**Settings → Build → Quest Spirit**); change it if your PoB already counts it.
+
+### Ask Claude (optional)
+
+1. Create an API key at **[console.anthropic.com](https://console.anthropic.com)** → API keys. Each person uses their own key; **usage is billed to your Anthropic account by Anthropic**. PoeGoat adds no fees and has no server of its own.
+2. In PoeGoat open **Ask Claude** (or **Settings → Ask Claude**), paste the key and click **Save**. PoeGoat checks it with Anthropic first (this costs nothing) and then stores it.
+3. Pick a model: **Claude Sonnet 5.5** (default), **Haiku 5.5** (faster, cheaper) or **Opus 5.5** (most capable, costs more).
+4. Ask. Claude can read your build and slot needs, search the trade site (sign in first), price-check by name on poe.ninja, and simulate plans. Before it recommends anything that touches resistances, attributes or Spirit, it must run the plan simulator on the whole set of changes and quote its numbers.
+
+**Privacy:** the key is stored in Windows Credential Manager (or, if that isn't available, in a file encrypted with Windows DPAPI for your user). It is never written to PoeGoat's database or settings, never logged, only shown masked (`sk-ant-…1234`), and sent only to `https://api.anthropic.com`. What you type, your build summary and the tool results (listings, prices, simulated stats) are sent to Anthropic to get answers; your pathofexile.com session and cookies are not. The conversation lives in memory and is gone when PoeGoat closes. **Remove key** deletes it from the PC.
 
 ### 3. Updates
 
@@ -44,6 +56,9 @@ Windows Settings → Apps → PoeGoat → Uninstall. Your data (build, settings,
 
 - The trade search API is unofficial. PoeGoat searches only when you click, at a human pace, obeys the site's rate limits, and never buys, whispers or travels for you. See [app/README.md §8](app/README.md#8-risks-please-read).
 - The F1 hotkey sends exactly one Ctrl+C per key press (the game's own copy-item action) and only while Path of Exile is the active window.
+- Currency rates (div/chaos → ex) come from poe.ninja automatically; **Settings → Currency rates → Override** lets you set your own.
+- Copy a new PoB code and PoeGoat offers **Update build?** while its window is in front. It never applies it by itself (turn it off in Settings).
+- Something broke? **Settings → Copy diagnostics** collects the version, settings (without account names) and the last log lines for a bug report. Logs are in `%LOCALAPPDATA%\PoeGoat\logs`.
 - Not affiliated with Grinding Gear Games or poe.ninja.
 
 Full user guide and troubleshooting: **[app/README.md](app/README.md)**.

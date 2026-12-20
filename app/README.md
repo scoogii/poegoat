@@ -7,6 +7,7 @@ A small Windows app for **Path of Exile 2** that does three things in one window
 | **Character** | Your build at a glance: key stats compared with similar builds, blockers (uncapped res, missing attributes, over-reserved spirit), and a shopping list for every gear slot. |
 | **Trade Finder** | Searches the official trade site for the slot and stats you choose, then scores every listing **0–10 against your own build** and explains why. You buy it yourself on the trade site. |
 | **Price Check** | Hover an item in game, press **F1**, and a small tooltip shows its poe.ninja price. |
+| **Ask Claude** | Optional chat with Claude using your own API key: it reads your build, runs trade searches, checks plans with the simulator, and shows scored listings. |
 
 ![Character page](screenshots/01-character.png)
 
@@ -45,9 +46,10 @@ py main.py
 
 ### Sign in (needed for Trade Finder searches)
 
-1. Click **Open sign-in window** (bottom left). A second window opens on **pathofexile.com/login**.
+1. Click **Open sign-in window** (bottom left). A second window opens on **pathofexile.com**.
 2. **Sign in there yourself.** If a Cloudflare "are you human" check appears, complete it there.
-3. Leave that window open, or minimise it. The dot at the bottom left turns green when you're signed in.
+3. Once you're signed in, the window **hides by itself**, the dot at the bottom left turns green and you get a "Signed in" message. Closing it with X only hides it: your session stays and searches keep working. **Show window** brings it back; **Sign out** signs you out.
+4. You stay signed in between launches. At startup PoeGoat loads the site in the hidden window to check (Settings → Account & privacy can turn that off). If the dot says **Verification needed**, click **Open window to verify** and complete the Cloudflare check.
 
 **The app never sees, types or stores your password.** Searches run *inside* that window, as if you had clicked Search on the trade site yourself. They use your own session and your own internet connection.
 
@@ -73,6 +75,34 @@ Other buttons:
 - **Open on trade site** (under the form) opens the whole search.
 
 **The app never buys, whispers or travels for you.** It doesn't even keep the buy tokens the trade site sends.
+
+### What-if plan
+
+![Plan tray](screenshots/08-plan-tray.png)
+
+Click **+ Plan** on any result to add it to the **Plan** tray above the results. Add as many items as you like (one per slot); the tray recomputes your whole character every time:
+- **Now → With plan** for life, armour, each resistance (uncapped; the cap is 75%), chaos res, Str/Dex/Int against what your gems and gear need, Spirit against what you reserve (including quest Spirit), and mana. Red rows are short.
+- **Violations**, each with the exact shortfall ("lightning 54%: needs +21"), marked *worse* or *already before* when you were already short.
+- A combined **plan score** and the stat changes of each item.
+- **Find fix**: for each new problem, the slots that could carry the missing stat (weakest first), with a button that fills in a Trade Finder search for it.
+
+The plan is saved on your PC. Swaps that break a cap on their own but fix each other are fine: the simulator looks at all changes together. Command line: `python scorer/scorer.py plan --pob <code or file> plan.json`.
+
+---
+
+## 3b. Ask Claude
+
+![Ask Claude](screenshots/09-ask-claude.png)
+
+Optional. Set it up once: **Ask Claude** (sidebar) → paste a Claude API key from [console.anthropic.com](https://console.anthropic.com) → **Save** (PoeGoat tests it first). Each user brings their own key, and **Anthropic bills your Anthropic account for usage**. Change the model or remove the key in **Settings → Ask Claude**.
+
+Ask in plain words, or click a suggestion ("What should I upgrade next?", "Find a belt that fixes my chaos res under 100 ex", "Why am I dying at T15?"). Claude can:
+- read your build summary and per-slot needs;
+- **search the trade site** through your signed-in window (same polite, rate-limited path as the Search button) and show the scored results as cards with **Open on trade site**;
+- **simulate plans**: before it recommends anything that touches resistances, attributes or Spirit, it must run the simulator on all proposed changes together and quote its numbers;
+- look up poe.ninja prices by name and build trade-site links.
+
+It shows what it's doing ("Searching trade…"), you can **Stop** it, and **Clear chat** starts over. The chat stays in memory only. Claude never buys anything: you open the listing and click Travel to Hideout yourself. Privacy and key storage: see [SECURITY.md](../SECURITY.md#ask-claude-api-key).
 
 ---
 
@@ -124,7 +154,11 @@ Click **Sync character**, the ↻ icon at the top, or press **Ctrl+R**. The time
 - **League:** as it appears in the trade site's address bar. **Load from site** lists the leagues the trade site knows about.
 - **Results per search:** 30 by default, 50 at most.
 - **Open trade links in:** your normal browser (default) or the sign-in window.
-- **Currency rates:** used to compare listings priced in different currencies.
+- **Currency rates:** taken from poe.ninja automatically (with the price data); tick **Override** to use your own.
+- **Ask Claude:** API key (Test / Save / Remove key) and model.
+- **Build:** **Quest Spirit (added to PoB)**, 100 by default: PoB exports often miss the campaign's quest Spirit, so the app adds it before blockers and scores. Set 0 if your PoB already counts it. **Clipboard check:** offer to update the build when you copy a new PoB code.
+- **Account name (e.g. name#1234) / Character name (e.g. MyCharacter):** optional. The character name is the one you chose, not the class; the app warns if you type a class.
+- **Debug logging / Copy diagnostics / Open logs folder:** for bug reports. Logs are in `%LOCALAPPDATA%\PoeGoat\logs`.
 - **Price check:** on/off, hotkey, price league ("auto" = current league), refresh interval, tooltip timing.
 - **Stay signed in between launches:** WebView2 keeps its own cookies in `%LOCALAPPDATA%\PoeGoat\webview-profile`, like a normal browser. To sign out completely, untick this and restart, or delete that folder.
 
@@ -146,6 +180,10 @@ Your data (build code, searches, price history, snapshots) is in `%LOCALAPPDATA%
 | **Tooltip doesn't show in game** | Use **windowed** or **borderless fullscreen**. Exclusive fullscreen hides other windows. |
 | **"Prices not loaded yet"** | Wait 30 seconds after starting the app. If it stays, check the error on the Price Check page and the price league in Settings. |
 | **Antivirus warns about the .exe** | PyInstaller apps with a keyboard hook (for F1) are occasionally flagged. The release is built by GitHub Actions from this public source; check the SHA-256 in the release's `SHA256SUMS.txt`, then allow it. |
+| **The sign-in window stays open / dot not green** | Make sure you finished signing in (the page should no longer be the login form). The app checks every 2 seconds. If it still says not signed in, click **Copy diagnostics** in Settings and send it. |
+| **"Search failed" with an unexpected error** | Settings → **Copy diagnostics** and send it; turn on **Debug logging** first to include the last raw search (seller names are removed). |
+| **Ask Claude: "rejected the API key" / "rate limit" / "overloaded"** | Check or replace the key in Settings → Ask Claude; for 429 wait a minute or check your limits in the Claude Console; 529 means Anthropic is busy, try again shortly. |
+| **Spirit blocker although your skills work in game** | PoB probably misses quest Spirit: adjust **Settings → Build → Quest Spirit**. |
 | **Scores say "Not scored"** | Paste your PoB code (Character → Sync → Paste new PoB code). Items the scorer can't rate yet (jewels, flasks, some weapons) are sorted by price instead. |
 
 ---
@@ -201,11 +239,17 @@ app/
     updater.py  auto-update from GitHub Releases (SHA-256 checked; see ../SECURITY.md)
     character.py  account item sync (experimental) → overlay on the PoB profile
     pob.py      PoB code decode / summary          storage.py  SQLite (WAL) in %LOCALAPPDATA%\PoeGoat
-    service.py  orchestration: search → fetch → score → rank, jobs, sync, refs
+    service.py  orchestration: search → fetch → score → rank, jobs, sync, refs, what-if plan, clipboard PoB
+    rates.py    currency rates (poe.ninja → last seen → defaults, optional override)
+    applog.py   rotating log + scrubbing, debug dump of the last search
+    assistant/  Ask Claude: keystore.py (Credential Manager / DPAPI) · claude_api.py (Messages API, SSE)
+                tools.py (Claude tools → services) · chat.py (tool loop, system prompt)
+    ui/signin.py  sign-in window state machine     ui/winstyle.py  one-taskbar-button window styles
     context.py  wiring           ui/api.py  the one JS-facing API: call(method, args)
     ui/gui.py   pywebview shell (main, sign-in, tooltip windows)      ui/demo_server.py  browser preview
     ui/web/     index.html · app.css · app.js · tooltip.html (no CDN, no external assets)
-    demo/       build9.xml, mock listings / account / poe.ninja JSON (make_fixtures.py regenerates them)
+    demo/       build9.xml, mock listings / account / poe.ninja JSON (make_fixtures.py regenerates them),
+                fake_anthropic.py (a fake api.anthropic.com for tests and the demo; not bundled)
   tests/        query, rate-limit, transport, search+ranking (real scorer), price check, character + API
   tools/screenshots.py
   extras/       PoE2PriceCheck.ahk (standalone AutoHotkey price check)

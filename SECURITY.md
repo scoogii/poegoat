@@ -55,11 +55,23 @@ To add it, sign `app/dist/PoeGoat/PoeGoat.exe` after PyInstaller, and the setup 
 Everything stays on your PC, in `%LOCALAPPDATA%\PoeGoat`:
 - your PoB code;
 - settings;
-- searches;
+- searches and the what-if plan;
 - price history;
-- the WebView2 sign-in profile.
+- the WebView2 sign-in profile (`webview-profile`, WebView2's own cookie store);
+- logs (`logs\poegoat.log`, 1 MB × 3, rotated). Anything cookie- or key-shaped is scrubbed from every line, and response bodies are not logged. Only with **Settings → Debug logging** on, the last raw trade search is saved to `logs\last_fetch.json`, with seller account and character names replaced by `<redacted>`.
 
-PoeGoat never sees or stores your pathofexile.com password, and never reads cookies. Listing tokens and whisper strings from the trade API are removed before anything is saved.
+PoeGoat never sees or stores your pathofexile.com password, and never reads cookie values. (To notice a login it checks, inside the sign-in page, whether `/my-account` loads and whether a cookie *named* `POETOKEN` exists; the value never leaves the page.) Listing tokens and whisper strings from the trade API are removed before anything is saved.
+
+## Ask Claude API key
+
+Ask Claude is optional and uses the user's own Claude API key (`app/tradefinder_app/assistant/`).
+
+- **Storage:** Windows Credential Manager through the `keyring` package (service `PoeGoat`, user `anthropic-api-key`). If keyring can't be used, a file `claude_key.dpapi` encrypted with Windows DPAPI (`CryptProtectData`, current-user scope, extra entropy). Never in SQLite, the settings JSON, logs, diagnostics or the page: the UI only receives `sk-ant-…<last 4>`. **Remove key** deletes both.
+- **Where it is sent:** only `https://api.anthropic.com` (`x-api-key` header, `anthropic-version: 2023-06-01`). The client refuses any other host and never follows redirects, so the header can't be forwarded elsewhere. A new key is checked with `GET /v1/models/{model}` (costs nothing) and not stored if Anthropic rejects it.
+- **No leaks in errors:** error messages are built from Anthropic's error type, not from request objects, and every error string and log line is passed through a scrubber that removes `sk-ant-…` values (tested in `tests/test_ask_claude.py`).
+- **What goes to Anthropic:** the user's questions, a build summary (class, stats, blockers, slot needs) and tool results (listings with prices and scores, simulated stats, poe.ninja prices). Never cookies, the pathofexile.com session, the PoB code or account names.
+- **What Claude can do:** only the six read-only tools listed in `assistant/tools.py`. `search_trade` uses the same rate-limited path as the Search button. No tool can buy, whisper, travel or change settings; the system prompt also tells Claude that buying is always the user's click.
+- The conversation is kept in memory only and is discarded when PoeGoat closes.
 
 ## Reporting a problem
 
