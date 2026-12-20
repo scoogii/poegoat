@@ -234,12 +234,16 @@ class ApiTests(unittest.TestCase):
         from tradefinder_app.ui.api import Api
         with tempfile.TemporaryDirectory() as d:
             ctx = build_context(transport=None, data_dir=Path(d), demo=True)
-            r = Api(ctx).call("update_check", {"force": True})
-            self.assertTrue(r["ok"], r)
-            self.assertEqual(r["data"]["status"], "disabled")
-            r = Api(ctx).call("update_install")
-            self.assertFalse(r["ok"])
-            self.assertEqual(r["kind"], "update")
+            try:
+                r = Api(ctx).call("update_check", {"force": True})
+                self.assertTrue(r["ok"], r)
+                self.assertEqual(r["data"]["status"], "disabled")
+                r = Api(ctx).call("update_install")
+                self.assertFalse(r["ok"])
+                self.assertEqual(r["kind"], "update")
+            finally:
+                # Windows can't delete the temp dir while the SQLite file is open.
+                ctx.storage.close()
 
 
 if __name__ == "__main__":
