@@ -134,7 +134,8 @@ def demo_conversation(body: Dict[str, Any], n: int) -> bytes:
         lines.append(f"- No new violations; plan score **{plan.get('plan_score')}/10**.")
     for v in new:
         lines.append(f"- ⚠ {v['text']}")
-    for f in plan.get("fixes", [])[:1]:
+    blocking = {v["text"] for v in new}
+    for f in [f for f in plan.get("fixes", []) if f.get("violation") in blocking][:1]:
         if f.get("slots"):
             lines.append(f"- Fix: {f['slots'][0]}")
     lines.append("\nIf you like it, click **Open on trade site** on the card and buy it there yourself.")

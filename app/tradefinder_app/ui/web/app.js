@@ -69,7 +69,7 @@ function setSignin(si){
   else if (st === 'challenge' || st === 'off_site' || st === 'error') chip.classList.add('warn');
   else if (st === 'loading') chip.classList.add('busy');
   chip.querySelector('.chip-text').textContent = txt;
-  $('#btn-signin').textContent = st === 'signed_in' ? 'Show sign-in window' : (st === 'challenge' ? 'Open window to verify' : 'Open sign-in window');
+  $('#btn-signin').textContent = st === 'signed_in' ? 'Show window' : (st === 'challenge' ? 'Open window to verify' : 'Open sign-in window');
   $('#btn-signout').hidden = st !== 'signed_in';
 }
 /* Python pushes sign-in changes here the moment they happen (ui/signin.py -> gui.py). */
@@ -349,7 +349,7 @@ function renderPlan(){
       <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       <h2>Plan</h2><span class="dim">${p.changes.length} change${p.changes.length === 1 ? '' : 's'}${p.total_ex ? ` · ≈ ${fmt(p.total_ex)} ex` : ''}</span>
       ${r ? `<div class="score ${scoreClass(r.score)} score-sm" title="combined plan score"><b>${r.score.toFixed(1)}</b></div>
-        ${r.ok ? '<span class="tag tag-ok">caps &amp; requirements OK</span>' : `<span class="tag tag-bad">${r.blocking} violation${r.blocking === 1 ? '' : 's'}</span>`}` : ''}
+        ${r.ok ? '<span class="tag tag-ok">no new problems</span>' : `<span class="tag tag-bad">${r.blocking} violation${r.blocking === 1 ? '' : 's'}</span>`}` : ''}
       ${p.error ? `<span class="tag tag-bad">${esc(p.error)}</span>` : ''}
       <span style="flex:1"></span><button class="btn btn-sm btn-ghost" data-plan="clear">Clear plan</button></div>`;
   if (!S.planOpen || !r) { box.innerHTML = `<div class="panel plan-tray ${S.planOpen ? '' : 'collapsed'}">${head}</div>`; wirePlan(box); return; }
@@ -456,13 +456,14 @@ const TOOL_LABEL = {search_trade: 'Searched trade', simulate_plan: 'Simulated pl
 S.chat = {version: -1, data: null, timer: null};
 function claudeKeyForm(){
   const c = S.state.claude || {};
-  const models = (c.models || []).map(m => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.label)} · ${esc(m.note)}</option>`).join('');
+  const models = (c.models || []).map(m => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
+  const notes = (c.models || []).map(m => `${esc(m.label.replace('Claude ', ''))}: ${esc(m.note)}`).join(' · ');
   return `<p class="fine" style="margin-top:0">Ask Claude uses <b>your own</b> Claude API key: create one at <b>console.anthropic.com</b> → API keys. Usage is billed to your Anthropic account by Anthropic (PoeGoat adds nothing). The key is stored in Windows Credential Manager, is sent only to api.anthropic.com, and is never shown again.</p>
     <label class="field"><span class="label">Claude API key</span>
       <div class="input-row"><input type="password" class="ck-key" autocomplete="off" spellcheck="false" placeholder="${c.has_key ? esc(c.masked) + ' (saved) · paste a new key to replace it' : 'sk-ant-…'}">
         <button class="btn btn-ghost ck-test" type="button">Test</button><button class="btn btn-gold ck-save" type="button">Save</button></div>
       <span class="field-note ck-note">${c.has_key ? `Saved: <b>${esc(c.masked)}</b> in ${esc(c.backend)}.` : 'No key saved.'}</span></label>
-    <div class="grid2"><label class="field"><span class="label">Model</span><select class="ck-model">${models}</select></label>
+    <div class="grid2"><label class="field"><span class="label">Model</span><select class="ck-model">${models}</select><span class="field-note">${notes}</span></label>
       <div class="field" style="align-self:end">${c.has_key ? '<button class="btn btn-ghost btn-danger ck-remove" type="button">Remove key</button>' : ''}</div></div>`;
 }
 function wireClaudeKeyForm(root){
@@ -482,6 +483,7 @@ function wireClaudeKeyForm(root){
   if (rm) rm.onclick = async () => { if (!confirm('Remove the Claude API key from this PC?')) return; refresh(await backend.call('claude_remove_key')); toast('Key removed', '', 'ok', 2500); };
 }
 async function renderClaude(){
+  try { S.state.claude = await backend.call('claude_status'); } catch (_) {}
   const el = $('#page-claude'), c = S.state.claude || {};
   if (!c.has_key) {
     el.innerHTML = `<div class="claude-setup panel"><div class="claude-setup-head"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8.5 9.5h7M8.5 12.5h4.5"/></svg>
@@ -559,10 +561,13 @@ function chatRow(x){
     <div class="price">${price}</div><button class="btn btn-sm" data-trade-url="${esc(x.open_link)}" title="Opens this listing's search. You click Travel to Hideout yourself.">Open on trade site</button></div>`;
 }
 function planCard(c){
-  const sh = c.sheet || {}, row = (k, label, unit) => { const v = sh[k]; if (!v) return ''; const lim = v.cap ?? v.required ?? v.reserved; const bad = lim != null && v.after < lim - 0.5;
-    return `<tr><td>${label}</td><td>${fmt(v.before)}${unit}</td><td class="${bad ? 'v-bad' : v.after > v.before ? 'v-ok' : ''}">${fmt(v.after)}${unit}${lim != null ? ` <span class="dim">/ ${fmt(lim)}</span>` : ''}</td></tr>`; };
+  // red = a new or worse shortfall, amber = a shortfall that was already there, green = improved
+  const sh = c.sheet || {}, row = (k, label, unit) => { const v = sh[k]; if (!v) return ''; const lim = k === 'chaos_res' ? null : (v.cap ?? v.required ?? v.reserved);
+    const short = lim != null && v.after < lim - 0.5, worse = short && v.after < v.before - 0.5;
+    const cls = worse || (short && v.before >= lim - 0.5) ? 'v-bad' : short ? 'v-warn' : v.after > v.before + 0.5 ? 'v-ok' : '';
+    return `<tr><td>${label}</td><td>${fmt(v.before)}${unit}</td><td>→</td><td class="${cls}">${fmt(v.after)}${unit}${lim != null ? ` <span class="dim">/ ${fmt(lim)}${unit}</span>` : ''}</td></tr>`; };
   return `<div class="tool-card plan-card"><div class="tc-head"><div class="score ${scoreClass(c.score)} score-sm"><b>${c.score.toFixed(1)}</b></div>
-      ${c.ok ? '<span class="tag tag-ok">caps &amp; requirements OK</span>' : '<span class="tag tag-bad">violations</span>'}<span class="dim">${esc((c.changes || []).map(x => x.label).join(' + '))}</span></div>
+      ${c.ok ? '<span class="tag tag-ok">no new problems</span>' : '<span class="tag tag-bad">violations</span>'}<span class="dim">${esc((c.changes || []).map(x => x.label).join(' + '))}</span></div>
     <table class="stat-table mini"><tbody>${row('fire_res', 'Fire res', '%')}${row('cold_res', 'Cold res', '%')}${row('light_res', 'Lightning res', '%')}${row('chaos_res', 'Chaos res', '%')}${row('str', 'Str', '')}${row('dex', 'Dex', '')}${row('int', 'Int', '')}${row('spirit', 'Spirit', '')}${row('life', 'Life', '')}</tbody></table>
     ${(c.violations || []).filter(v => v.new || v.worse).map(v => `<div class="v-bad" style="font-size:12.5px">⚠ ${esc(v.text)}</div>`).join('')}</div>`;
 }
