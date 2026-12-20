@@ -1,0 +1,70 @@
+# Tests on every push / pull request, plus a full Windows build smoke test (installer included).
+# Nothing is published here; releases come from release.yml on a v* tag.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags-ignore: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Tests (scorer + app)
+        run: |
+          python -m unittest discover -s scorer/tests
+          cd app && python -m unittest discover -s tests
+      - name: Installer script sanity check
+        run: python installer/check_iss.py
+      - name: Version is X.Y.Z
+        run: python scripts/bump_version.py --check-tag "v$(python scripts/bump_version.py --print)"
+
+  windows-build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: app/requirements-build.txt
+      - name: Install build dependencies
+        run: python -m pip install -r app/requirements-build.txt
+      - name: Tests on Windows
+        run: |
+          python -m unittest discover -s scorer/tests
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Push-Location app
+          python -m unittest discover -s tests
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Build + install smoke test
+        run: ./installer/build_windows.ps1 -Repo "${{ github.repository }}" -InstallTest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: PoeGoat-installer-ci
+          path: |
+            dist-installer/*.exe
+            dist-installer/SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error

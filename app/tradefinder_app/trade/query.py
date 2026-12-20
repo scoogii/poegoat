@@ -1,0 +1,256 @@
+"""Build trade2 search bodies ({query, sort}) from a simple, validated request.
+
+Shapes follow DESIGN.md §1.2 / §7 (EE2 TradeRequest interface, PoB2 generator).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import asdict, dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+from .stats import SLOT_ALIASES, SLOTS, STAT_ALIASES, STATS
+
+MAX_COMPLEXITY = 200          # trade site limit (PoB2 comment)
+COST_PER_STAT = 4             # PoB2 budget per stat filter
+COST_PER_FILTER = 3           # PoB2 budget per extra (non-stat) filter
+VALID_CURRENCIES = {None, "exalted", "chaos", "divine", "aug", "transmute", "regal", "vaal", "annul",
+                    "alch", "mirror", "exalted_divine"}
+RARITIES = {"any", "nonunique", "unique"}
+
+
+class QueryError(ValueError):
+    """The request cannot be turned into a valid trade query."""
+
+
+@dataclass
+class StatWant:
+    key: str
+    min: Optional[float] = None
+    max: Optional[float] = None
+
+
+@dataclass
+class SearchRequest:
+    slot: str
+    stats: List[StatWant] = field(default_factory=list)
+    max_price: Optional[float] = None
+    currency: Optional[str] = None          # None = "Exalted Orb Equivalent" (omit option)
+    instant_only: bool = True               # status "securable" = instant buyout (Merchant tab)
+    rarity: str = "nonunique"
+    exclude_corrupted: bool = False
+    match: str = "all"                      # "all" = and-group, "count" = at least `count_min` of them
+    count_min: int = 1
+    explicit_only: bool = False             # use explicit.* ids (ignore runes/implicits) where available
+    min_item_level: Optional[int] = None
+    max_req_level: Optional[int] = None     # don't show gear you can't wear yet
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "SearchRequest":
+        d = dict(d or {})
+        stats = []
+        for s in d.pop("stats", []) or []:
+            if isinstance(s, StatWant):
+                stats.append(s)
+            elif s.get("enabled", True):
+                stats.append(StatWant(key=s["key"], min=_num(s.get("min")), max=_num(s.get("max"))))
+        known = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
+        for k in ("max_price",):
+            if k in known:
+                known[k] = _num(known[k])
+        for k in ("min_item_level", "max_req_level"):
+            if k in known and known[k] not in (None, ""):
+                known[k] = int(float(known[k]))
+            elif k in known:
+                known[k] = None
+        if known.get("currency") in ("", "exalted_equivalent"):
+            known["currency"] = None
+        if "count_min" in known:
+            known["count_min"] = int(float(known["count_min"] or 1))
+        return cls(stats=stats, **known)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def _num(v: Any) -> Optional[float]:
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        raise QueryError(f"Not a number: {v!r}")
+    return int(f) if f.is_integer() else f
+
+
+def _range(mn: Optional[float], mx: Optional[float]) -> Dict[str, float]:
+    out: Dict[str, float] = {}
+    if mn is not None:
+        out["min"] = mn
+    if mx is not None:
+        out["max"] = mx
+    return out
+
+
+def validate(req: SearchRequest) -> None:
+    if req.slot not in SLOTS:
+        raise QueryError(f"Unknown slot {req.slot!r}")
+    if req.rarity not in RARITIES:
+        raise QueryError(f"Unknown rarity {req.rarity!r}")
+    if req.currency not in VALID_CURRENCIES:
+        raise QueryError(f"Unknown currency {req.currency!r}")
+    if req.max_price is not None and req.max_price <= 0:
+        raise QueryError("Max price must be greater than 0")
+    if req.match not in ("all", "count"):
+        raise QueryError("match must be 'all' or 'count'")
+    seen = set()
+    for s in req.stats:
+        if s.key not in STATS:
+            raise QueryError(f"Unknown stat {s.key!r}")
+        if s.key in seen:
+            raise QueryError(f"Stat {STATS[s.key].label} is listed twice")
+        seen.add(s.key)
+        for v in (s.min, s.max):
+            if v is not None and v < 0:
+                raise QueryError(f"{STATS[s.key].label}: values must be 0 or more")
+        if s.min is not None and s.max is not None and s.min > s.max:
+            raise QueryError(f"{STATS[s.key].label}: min is larger than max")
+    if req.match == "count" and req.stats and not (1 <= req.count_min <= len(req.stats)):
+        raise QueryError(f"'At least N' must be between 1 and {len(req.stats)}")
+
+
+def build_query(req: SearchRequest) -> Dict[str, Any]:
+    """Return the full trade2 search body {query, sort}. Raises QueryError."""
+    validate(req)
+    slot = SLOTS[req.slot]
+    stat_filters = []
+    for s in req.stats:
+        sid = STATS[s.key].trade_id(req.explicit_only)
+        f: Dict[str, Any] = {"id": sid}
+        rng = _range(s.min, s.max)
+        if rng:
+            f["value"] = rng
+        stat_filters.append(f)
+
+    groups: List[Dict[str, Any]] = []
+    if stat_filters:
+        if req.match == "count":
+            groups.append({"type": "count", "value": {"min": req.count_min}, "filters": stat_filters})
+        else:
+            groups.append({"type": "and", "filters": stat_filters})
+
+    type_filters: Dict[str, Any] = {"category": {"option": slot.category}}
+    if req.rarity != "any":
+        type_filters["rarity"] = {"option": req.rarity}
+    if req.min_item_level:
+        type_filters["ilvl"] = {"min": req.min_item_level}
+    filters: Dict[str, Any] = {"type_filters": {"filters": type_filters}}
+    if req.exclude_corrupted:
+        filters["misc_filters"] = {"filters": {"corrupted": {"option": "false"}}}
+    if req.max_req_level:
+        filters["req_filters"] = {"filters": {"lvl": {"max": req.max_req_level}}}
+    if req.max_price is not None:
+        price: Dict[str, Any] = {"max": req.max_price}
+        if req.currency:                       # omitted option == Exalted Orb Equivalent (PoB2 currencyTable)
+            price["option"] = req.currency
+        filters["trade_filters"] = {"filters": {"price": price}}
+
+    body = {
+        "query": {
+            "status": {"option": "securable" if req.instant_only else "available"},
+            "stats": groups if groups else [{"type": "and", "filters": []}],
+            "filters": filters,
+        },
+        "sort": {"price": "asc"},
+    }
+    c = estimate_complexity(body)
+    if c > MAX_COMPLEXITY:
+        raise QueryError(f"Query too complex ({c} > {MAX_COMPLEXITY}); untick some stats")
+    return body
+
+
+def estimate_complexity(body: Dict[str, Any]) -> int:
+    """Rough PoB2-style estimate: 4 per stat filter, 3 per other filter."""
+    q = body.get("query", {})
+    n_stats = sum(len(g.get("filters", [])) for g in q.get("stats", []))
+    n_other = sum(len(sec.get("filters", {})) for sec in q.get("filters", {}).values())
+    return n_stats * COST_PER_STAT + n_other * COST_PER_FILTER
+
+
+def query_hash(body: Dict[str, Any], league: str) -> str:
+    raw = json.dumps({"league": league, "body": body}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha1(raw.encode()).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Phase-2 "type a request" parser: deliberately simple keyword matching.
+# ---------------------------------------------------------------------------
+_CURRENCY_WORDS = {"ex": None, "exa": None, "exalt": None, "exalts": None, "exalted": None, "exalteds": None,
+                   "div": "divine", "divs": "divine", "divine": "divine", "divines": "divine",
+                   "c": "chaos", "chaos": "chaos"}
+_PRICE_RX = re.compile(
+    r"(?:under|below|max(?:imum)?|budget|up to|<=?|for|less than)\s*(\d+(?:\.\d+)?)\s*"
+    r"(ex|exa|exalts?|exalted|exalteds|divs?|divines?|c\b|chaos)?", re.I)
+_PRICE_TRAILING_RX = re.compile(r"(\d+(?:\.\d+)?)\s*(ex|exa|exalts?|exalted|divs?|divines?)\b", re.I)
+
+
+def parse_request_text(text: str, base: Optional[SearchRequest] = None) -> Tuple[SearchRequest, List[str]]:
+    """Turn e.g. "ring 60 life, chaos res 15, lightning 25 under 50 ex" into a SearchRequest.
+
+    Returns (request, notes). Unknown words are ignored and reported in notes.
+    """
+    t = " " + re.sub(r"\s+", " ", (text or "").lower()) + " "
+    notes: List[str] = []
+    req = SearchRequest.from_dict(base.to_dict()) if base else SearchRequest(slot="ring")
+    req.stats = []
+
+    # price first, then remove it so "50 ex" isn't read as a stat value
+    m = _PRICE_RX.search(t) or _PRICE_TRAILING_RX.search(t)
+    if m:
+        req.max_price = _num(m.group(1))
+        cur = (m.group(2) or "ex").lower().rstrip("s") if m.group(2) else "ex"
+        req.currency = _CURRENCY_WORDS.get(cur, _CURRENCY_WORDS.get(cur + "s"))
+        t = t[:m.start()] + " " + t[m.end():]
+
+    if re.search(r"\b(any status|online|not instant|offline)\b", t):
+        req.instant_only = False
+    if re.search(r"\b(instant|buyout|securable)\b", t):
+        req.instant_only = True
+    if re.search(r"\bnot corrupted|uncorrupted|no corrupt", t):
+        req.exclude_corrupted = True
+    if re.search(r"\bunique\b", t) and not re.search(r"\bnon.?unique\b", t):
+        req.rarity = "unique"
+
+    for alias in sorted(SLOT_ALIASES, key=len, reverse=True):
+        if re.search(rf"\b{re.escape(alias)}\b", t):
+            req.slot = SLOT_ALIASES[alias]
+            t = re.sub(rf"\b{re.escape(alias)}\b", " ", t, count=1)
+            break
+    else:
+        notes.append(f"No slot word found; kept '{SLOTS[req.slot].label}'.")
+
+    found = []   # (position, key, value)
+    aliases = sorted(STAT_ALIASES, key=len, reverse=True)
+    # pass 1: "life 80" / "chaos res: 15" (number after); pass 2: "80 life"; pass 3: bare "life"
+    patterns = [r"\b{a}\b\s*(?:res(?:istance)?)?\s*[:>=+]*\s*(\d+(?:\.\d+)?)",
+                r"(\d+(?:\.\d+)?)\s*%?\s*\+?\s*\b{a}\b",
+                r"\b{a}\b()"]
+    for pat in patterns:
+        for alias in aliases:
+            key = STAT_ALIASES[alias]
+            if any(k == key for _, k, _ in found):
+                continue
+            mm = re.search(pat.format(a=re.escape(alias)), t)
+            if mm:
+                found.append((mm.start(), key, _num(mm.group(1)) if mm.group(1) else None))
+                t = t[:mm.start()] + " " * (mm.end() - mm.start()) + t[mm.end():]
+    for _, key, val in sorted(found):
+        req.stats.append(StatWant(key=key, min=val))
+    leftovers = [w for w in re.findall(r"[a-z]{3,}", t)
+                 if w not in {"with", "and", "res", "resistance", "under", "the", "for", "min", "least", "some",
+                              "need", "want", "instant", "buyout", "only", "not", "corrupted", "uncorrupted",
+                              "non", "unique", "nonunique", "status", "any", "good", "cheap", "rare", "also"}]
+    if leftovers:
+        notes.append("Ignored: " + ", ".join(dict.fromkeys(leftovers)))
+    return req, notes

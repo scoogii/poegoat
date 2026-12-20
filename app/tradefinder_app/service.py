@@ -1,0 +1,402 @@
+"""Orchestration, GUI-free: request -> query -> search -> fetch -> score -> ranked rows.
+
+The UI layer only calls TradeFinderService methods; everything here is unit-testable with a
+FakeTransport and needs no display.
+"""
+from __future__ import annotations
+
+import math
+import re
+import threading
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from typing import Any, Callable, Dict, List, Optional
+
+from . import character as charsync
+from . import pob
+from .scoring.adapter import ScorerAdapter, ScoreResult
+from .storage import Storage, strip_sensitive
+from .trade import links, match
+from .trade.client import DEFAULT_MAX_RESULTS, HARD_MAX_RESULTS, TradeApiError, TradeClient
+from .trade.query import QueryError, SearchRequest, build_query, estimate_complexity, query_hash
+from .trade.ratelimit import (DEFAULT_DATA_INTERVAL, DEFAULT_FETCH_INTERVAL, DEFAULT_SEARCH_INTERVAL,
+                              RateLimiter, RateLimitHalted)
+from .trade.stats import SLOTS
+from .trade.transport import Transport, TransportError
+
+_MARKUP = re.compile(r"\[([^\]|]+)\|([^\]]+)\]")
+_MARKUP1 = re.compile(r"\[([^\]|]+)\]")
+
+
+def clean_mod(line: str) -> str:
+    return _MARKUP1.sub(r"\1", _MARKUP.sub(r"\2", str(line)))
+
+
+@dataclass
+class Row:
+    rank: int
+    listing_id: str
+    name: str
+    base: str
+    rarity: str
+    ilvl: Optional[int]
+    corrupted: bool
+    price_amount: Optional[float]
+    price_currency: Optional[str]
+    price_ex: Optional[float]
+    seller: str
+    indexed: str
+    mods: List[str]
+    score: Optional[float]
+    verdict: str
+    summary: str
+    reasons: List[str]
+    fails: List[str]
+    scored_slot: Optional[str]
+    open_link: str
+    explain: str = ""
+    filter_mismatch: List[str] = field(default_factory=list)   # required "and" minimums it clearly misses
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+BUDGET_TOLERANCE = 1.02     # allow 2% for currency-rate drift between our rates and the trade site's
+
+
+def budget_in_ex(req: SearchRequest, rates: Dict[str, float]) -> Optional[float]:
+    """The request's max price converted to exalted, or None if there's no budget / unknown currency."""
+    if req.max_price is None:
+        return None
+    if req.currency in (None, "exalted"):
+        return float(req.max_price)
+    rate = rates.get(req.currency)
+    return float(req.max_price) * rate if rate else None
+
+
+def filter_budget(rows: List[Row], budget_ex: Optional[float]) -> "tuple[List[Row], int]":
+    """Defensive client-side price check (the query's price filter should already do this).
+
+    Drops listings priced above the budget. Listings whose price can't be converted are kept but
+    flagged, so the user can judge them."""
+    if budget_ex is None:
+        return rows, 0
+    kept: List[Row] = []
+    for r in rows:
+        if r.price_ex is None:
+            if r.price_amount is not None:
+                r.reasons = [f"Note: couldn't convert {r.price_amount:g} {r.price_currency} to exalted; "
+                             f"check it is within your {budget_ex:g} ex budget"] + list(r.reasons)
+            kept.append(r)
+        elif r.price_ex <= budget_ex * BUDGET_TOLERANCE:
+            kept.append(r)
+    return kept, len(rows) - len(kept)
+
+
+def flag_filter_mismatches(rows: List[Row], results: List[Dict[str, Any]], body: Dict[str, Any],
+                           parse_lines) -> int:
+    """Light sanity check of required "and" minimums (the site should already enforce them)."""
+    if parse_lines is None:
+        return 0
+    by_id = {str(r.get("id", "")): r for r in results}
+    n = 0
+    for row in rows:
+        listing = by_id.get(row.listing_id)
+        if not listing:
+            continue
+        fails = match.check_listing(body, listing, parse_lines, groups=("and",))
+        if fails:
+            row.filter_mismatch = fails
+            row.reasons = [f"Doesn't match filter: {'; '.join(fails)}"] + list(row.reasons)
+            n += 1
+    return n
+
+
+def rank_key(row: Row):
+    """Best first: listings that match the filter, scored before unscored, higher score, cheaper, newer."""
+    price = row.price_ex if row.price_ex is not None else math.inf
+    return (bool(row.filter_mismatch), row.score is None, -(row.score or 0.0), price, _neg_time(row.indexed))
+
+
+def _neg_time(indexed: str) -> str:
+    # ISO timestamps sort lexicographically; invert so newer comes first among ties
+    return "".join(chr(0x10FFFF - ord(c)) if c.isdigit() else c for c in (indexed or ""))
+
+
+def rank_rows(rows: List[Row]) -> List[Row]:
+    out = sorted(rows, key=rank_key)
+    for i, r in enumerate(out, 1):
+        r.rank = i
+    return out
+
+
+def make_row(result: Dict[str, Any], score: ScoreResult, price_ex: Optional[float], link: str) -> Row:
+    item = result.get("item") or {}
+    listing = result.get("listing") or {}
+    price = listing.get("price") or {}
+    mods: List[str] = []
+    for key, tag in (("enchantMods", "enchant"), ("implicitMods", "implicit"), ("runeMods", "rune"),
+                     ("fracturedMods", "fractured"), ("explicitMods", ""), ("desecratedMods", "desecrated"),
+                     ("craftedMods", "crafted")):
+        for m in item.get(key) or []:
+            mods.append(clean_mod(m) + (f" ({tag})" if tag else ""))
+    return Row(
+        rank=0, listing_id=str(result.get("id", "")), name=item.get("name") or "",
+        base=item.get("baseType") or item.get("typeLine") or "", rarity=str(item.get("rarity", "")),
+        ilvl=item.get("ilvl"), corrupted=bool(item.get("corrupted")),
+        price_amount=price.get("amount"), price_currency=price.get("currency"), price_ex=price_ex,
+        seller=((listing.get("account") or {}).get("name") or ""), indexed=listing.get("indexed") or "",
+        mods=mods, score=score.score, verdict=score.verdict, summary=score.summary, reasons=score.reasons,
+        fails=score.fails, scored_slot=score.slot, open_link=link, explain=score.explain)
+
+
+@dataclass
+class Job:
+    id: str
+    state: str = "running"            # running | done | error
+    message: str = "Starting…"
+    wait_s: Optional[float] = None
+    result: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
+    error_kind: Optional[str] = None
+    started: float = field(default_factory=time.time)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+class TradeFinderService:
+    def __init__(self, storage: Storage, transport: Transport, scorer: Optional[ScorerAdapter] = None, *,
+                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
+                 run_async: bool = True, intervals: Optional[Dict[str, float]] = None):
+        self.storage = storage
+        self.transport = transport
+        self.scorer = scorer or ScorerAdapter()
+        self.jobs: Dict[str, Job] = {}
+        self._busy = threading.Lock()
+        self.run_async = run_async
+        # One set of limiters for the whole app session (shared across searches).
+        iv = {"search": DEFAULT_SEARCH_INTERVAL, "fetch": DEFAULT_FETCH_INTERVAL, "data": DEFAULT_DATA_INTERVAL}
+        iv.update(intervals or {})
+        self.search_limiter = RateLimiter("search", iv["search"], clock=clock, sleep=sleep)
+        self.fetch_limiter = RateLimiter("fetch", iv["fetch"], clock=clock, sleep=sleep)
+        self.data_limiter = RateLimiter("data", iv["data"], clock=clock, sleep=sleep)
+        self._profile = None
+        self._apply_rates()
+
+    # ---------------------------------------------------------------- settings / build
+    def settings(self) -> Dict[str, Any]:
+        return self.storage.get_settings()
+
+    def update_settings(self, values: Dict[str, Any]) -> Dict[str, Any]:
+        if "max_results" in values:
+            values["max_results"] = max(1, min(int(values["max_results"]), HARD_MAX_RESULTS))
+        s = self.storage.set_settings(values)
+        self._apply_rates()
+        return s
+
+    def _rates(self) -> Dict[str, float]:
+        s = self.settings()
+        return {"exalted": 1.0, "divine": float(s.get("divine_to_ex") or 100.0),
+                "chaos": float(s.get("chaos_to_ex") or 0.1)}
+
+    def _apply_rates(self) -> None:
+        for cur, rate in self._rates().items():
+            self.scorer.set_rate(cur, rate)
+
+    def save_pob(self, code: str, record_snapshot: bool = True) -> Dict[str, Any]:
+        xml = pob.decode(code)                      # raises PobError with a friendly message
+        normal = pob.normalise_code(code)
+        profile = self.scorer.build_profile(xml) if self.scorer.available else None
+        summary = pob.summarise(xml, self.scorer.describe_profile(profile)).to_dict()
+        self.storage.save_build(normal, summary)
+        self.storage.set_settings({"last_synced": time.time(), "last_sync_source": "pob", "account_items": None})
+        self._profile = profile
+        if record_snapshot:
+            self._record_snapshot("pob", None)
+        return summary
+
+    def _base_profile(self):
+        b = self.storage.active_build()
+        if not b or not self.scorer.available:
+            return None
+        return self.scorer.build_profile(pob.decode(b["code"]))
+
+    def profile(self):
+        if self._profile is None and self.scorer.available:
+            prof = self._base_profile()
+            s = self.settings()
+            if prof is not None and s.get("last_sync_source") == "account" and s.get("account_items"):
+                prof = self.scorer.overlay_items(prof, s["account_items"])
+            self._profile = prof
+        return self._profile
+
+    def _record_snapshot(self, source: str, character: Optional[str]) -> None:
+        prof = self.profile()
+        if prof is None:
+            return
+        ov = self.scorer.overview(prof)
+        self.storage.add_snapshot(source, self.scorer.snapshot(prof), character, ov.get("needs"),
+                                  note="stats from last PoB import" if source == "account" else "")
+
+    # ---------------------------------------------------------------- character
+    def character_overview(self) -> Dict[str, Any]:
+        s = self.settings()
+        b = self.storage.active_build()
+        prof = self.profile()
+        ov = self.scorer.overview(prof) if prof is not None else {"available": False}
+        ov.update({"build": (b or {}).get("summary"), "has_build": b is not None,
+                   "last_synced": s.get("last_synced"), "source": s.get("last_sync_source"),
+                   "character_name": s.get("character_name") or None,
+                   "stats_note": ("Gear synced from your account; DPS, EHP, resists and attributes are from your "
+                                  "last PoB import." if s.get("last_sync_source") == "account" else
+                                  "All numbers from your PoB import."),
+                   "snapshots": self.storage.snapshots(10), "scorer": self.scorer.status()})
+        return ov
+
+    def sync_character(self, mode: str, code: Optional[str] = None, character: Optional[str] = None) -> Dict[str, Any]:
+        """mode "pob": paste a new PoB code (full stats). mode "account": experimental item sync."""
+        if mode == "pob":
+            self.save_pob(code or "")
+            return {"ok": True, "source": "pob", "overview": self.character_overview()}
+        if self.storage.active_build() is None:
+            raise charsync.CharacterSyncError("Paste a PoB code once first: account sync only updates gear, "
+                                              "the computed stats come from PoB.")
+        s = self.settings()
+        limited = _LimitedTransport(self.transport, self.data_limiter)
+        got = charsync.fetch_account_items(limited, s.get("account_name") or None, character or s.get("character_name") or None)
+        self.storage.set_settings({"account_items": got["items"], "character_name": got["character"],
+                                   "last_synced": time.time(), "last_sync_source": "account"})
+        self._profile = None
+        self._record_snapshot("account", got["character"])
+        return {"ok": True, "source": "account", "characters": got["characters"],
+                "overview": self.character_overview()}
+
+    def add_reference(self, code: str, name: Optional[str] = None) -> Dict[str, Any]:
+        added = []
+        for line in [l for l in (code or "").splitlines() if l.strip()] or [code]:
+            # accepts "name | link | code" lines like the scorer's --from file
+            parts = [p.strip() for p in line.split("|")]
+            src, nm = parts[-1], (name or (parts[0] if len(parts) > 1 else None))
+            nm = re.sub(r"[^A-Za-z0-9]+", "-", nm).strip("-").lower() if nm else None
+            added.append(self.scorer.add_reference(src, nm))
+        self._profile = None
+        return {"added": added, "overview": self.character_overview()}
+
+    def remove_reference(self, name: str) -> Dict[str, Any]:
+        self.scorer.remove_reference(name)
+        self._profile = None
+        return self.character_overview()
+
+    # ---------------------------------------------------------------- query / links
+    def preview(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        req = SearchRequest.from_dict(request)
+        body = build_query(req)
+        s = self.settings()
+        league = s["league"]
+        return {"query": body, "complexity": estimate_complexity(body),
+                "link": links.search_link(body, league, s["link_format"]),
+                "link_q": links.link_q(body, league), "link_b64": links.link_b64(body["query"], league)}
+
+    # ---------------------------------------------------------------- search
+    def run_search(self, request: Dict[str, Any], status: Callable[[str, Optional[float]], None] = lambda m, w=None: None,
+                   use_cache: bool = True) -> Dict[str, Any]:
+        req = SearchRequest.from_dict(request)
+        body = build_query(req)
+        s = self.settings()
+        league, fmt = s["league"], s["link_format"]
+        max_results = max(1, min(int(s.get("max_results") or DEFAULT_MAX_RESULTS), HARD_MAX_RESULTS))
+        qhash = query_hash(body, league)
+        search_link = links.search_link(body, league, fmt)
+        self.storage.set_settings({"last_request": req.to_dict()})
+
+        cached = self.storage.cached_search(qhash, float(s.get("cache_ttl_s") or 0)) if use_cache else None
+        if cached:
+            status("Using results from a moment ago (cached, no new requests)", None)
+            results, total, from_cache = cached["listings"], cached["total"], True
+        else:
+            client = TradeClient(self.transport, league, status=status, search_limiter=self.search_limiter,
+                                 fetch_limiter=self.fetch_limiter, data_limiter=self.data_limiter)
+            sr = client.search(body)
+            results = [strip_sensitive(r) for r in client.fetch(sr, max_results)] if sr.ids else []
+            total, from_cache = sr.total, False
+            self.storage.save_search(league, qhash, req.to_dict(), body, sr.id, total, search_link, results)
+
+        status(f"Scoring {len(results)} listings…", None)
+        profile = self.profile()
+        slot = SLOTS[req.slot].scorer_slot
+        rates = self._rates()
+        rows = []
+        for r in results:
+            sc = self.scorer.score_listing(profile, r, slot)
+            price = (r.get("listing") or {}).get("price") or {}
+            pex = self.scorer.price_in_ex(price.get("amount"), price.get("currency"), rates)
+            seller = ((r.get("listing") or {}).get("account") or {}).get("name")
+            rows.append(make_row(r, sc, pex, links.listing_link(body, league, seller, fmt)))
+        rows, dropped = filter_budget(rows, budget_in_ex(req, rates))
+        mismatched = flag_filter_mismatches(rows, results, body, self.scorer.mod_parser())
+        rows = rank_rows(rows)
+        return {"rows": [r.to_dict() for r in rows], "total": total, "shown": len(rows), "link": search_link,
+                "cached": from_cache, "scorer": self.scorer.status(), "query": body,
+                "build_loaded": profile is not None, "over_budget_dropped": dropped,
+                "filter_mismatches": mismatched}
+
+    # ---------------------------------------------------------------- jobs (for the UI)
+    def start_search(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            build_query(SearchRequest.from_dict(request))     # validate now so errors show immediately
+        except QueryError as e:
+            return {"error": str(e)}
+        if not self._busy.acquire(blocking=False):
+            return {"error": "A search is already running."}
+        job = Job(id=uuid.uuid4().hex)
+        self.jobs[job.id] = job
+
+        def status(msg: str, wait: Optional[float] = None) -> None:
+            job.message, job.wait_s = msg, wait
+
+        def work() -> None:
+            try:
+                job.result = self.run_search(request, status)
+                job.state, job.message, job.wait_s = "done", f"Done: {job.result['shown']} listings scored", None
+            except (TradeApiError,) as e:
+                job.state, job.error, job.error_kind = "error", str(e), e.kind
+            except RateLimitHalted as e:
+                job.state, job.error, job.error_kind = "error", str(e), "rate_limit"
+            except TransportError as e:
+                job.state, job.error, job.error_kind = "error", str(e), "transport"
+            except (QueryError, pob.PobError) as e:
+                job.state, job.error, job.error_kind = "error", str(e), "input"
+            except Exception as e:  # keep the UI alive whatever happens
+                job.state, job.error, job.error_kind = "error", f"Unexpected error: {e!r}", "bug"
+            finally:
+                self._busy.release()
+
+        if self.run_async:
+            threading.Thread(target=work, daemon=True).start()
+        else:
+            work()
+        return {"job_id": job.id}
+
+    def job_status(self, job_id: str) -> Dict[str, Any]:
+        job = self.jobs.get(job_id)
+        return job.to_dict() if job else {"state": "error", "error": "Unknown job"}
+
+    def load_leagues(self) -> List[Dict[str, Any]]:
+        client = TradeClient(self.transport, self.settings()["league"], search_limiter=self.search_limiter,
+                             fetch_limiter=self.fetch_limiter, data_limiter=self.data_limiter)
+        return client.leagues()
+
+
+class _LimitedTransport:
+    """Applies a RateLimiter to an arbitrary transport (used for the character endpoints)."""
+
+    def __init__(self, transport: Transport, limiter: RateLimiter):
+        self.transport, self.limiter = transport, limiter
+
+    def request(self, method: str, path: str, body: Optional[dict] = None):
+        self.limiter.acquire()
+        resp = self.transport.request(method, path, body)
+        self.limiter.record_response(resp.status, resp.headers)
+        return resp

@@ -1,0 +1,285 @@
+{
+ "leagues": [
+  {
+   "id": "Conquerors of Wraeclast",
+   "name": "Conquerors of Wraeclast"
+  },
+  {
+   "id": "Standard",
+   "name": "Standard"
+  }
+ ],
+ "core": {
+  "primary": "divine",
+  "rates": {
+   "exalted": 150,
+   "chaos": 12
+  },
+  "items": [
+   {
+    "id": "divine",
+    "name": "Divine Orb"
+   },
+   {
+    "id": "exalted",
+    "name": "Exalted Orb"
+   },
+   {
+    "id": "chaos",
+    "name": "Chaos Orb"
+   }
+  ]
+ },
+ "exchange": {
+  "Currency": {
+   "core": {
+    "primary": "divine",
+    "rates": {
+     "exalted": 150,
+     "chaos": 12
+    },
+    "items": [
+     {
+      "id": "divine",
+      "name": "Divine Orb"
+     },
+     {
+      "id": "exalted",
+      "name": "Exalted Orb"
+     },
+     {
+      "id": "chaos",
+      "name": "Chaos Orb"
+     }
+    ]
+   },
+   "lines": [
+    {
+     "id": "annul",
+     "primaryValue": 0.08,
+     "volumePrimaryValue": 900
+    },
+    {
+     "id": "alch",
+     "primaryValue": 0.004,
+     "volumePrimaryValue": 3000
+    },
+    {
+     "id": "regal",
+     "primaryValue": 0.006,
+     "volumePrimaryValue": 2500
+    },
+    {
+     "id": "vaal",
+     "primaryValue": 0.01,
+     "volumePrimaryValue": 1500
+    },
+    {
+     "id": "mirror",
+     "primaryValue": 610,
+     "volumePrimaryValue": 3
+    }
+   ],
+   "items": [
+    {
+     "id": "annul",
+     "name": "Orb of Annulment"
+    },
+    {
+     "id": "alch",
+     "name": "Orb of Alchemy"
+    },
+    {
+     "id": "regal",
+     "name": "Regal Orb"
+    },
+    {
+     "id": "vaal",
+     "name": "Vaal Orb"
+    },
+    {
+     "id": "mirror",
+     "name": "Mirror of Kalandra"
+    }
+   ]
+  },
+  "Runes": {
+   "core": {
+    "primary": "divine",
+    "rates": {
+     "exalted": 150,
+     "chaos": 12
+    },
+    "items": [
+     {
+      "id": "divine",
+      "name": "Divine Orb"
+     },
+     {
+      "id": "exalted",
+      "name": "Exalted Orb"
+     },
+     {
+      "id": "chaos",
+      "name": "Chaos Orb"
+     }
+    ]
+   },
+   "lines": [
+    {
+     "id": "glacial",
+     "primaryValue": 0.05,
+     "volumePrimaryValue": 200
+    },
+    {
+     "id": "storm",
+     "primaryValue": 0.06,
+     "volumePrimaryValue": 180
+    },
+    {
+     "id": "desert",
+     "primaryValue": 0.04,
+     "volumePrimaryValue": 210
+    }
+   ],
+   "items": [
+    {
+     "id": "glacial",
+     "name": "Greater Glacial Rune"
+    },
+    {
+     "id": "storm",
+     "name": "Greater Storm Rune"
+    },
+    {
+     "id": "desert",
+     "name": "Greater Desert Rune"
+    }
+   ]
+  },
+  "SoulCores": {
+   "core": {
+    "primary": "divine",
+    "rates": {
+     "exalted": 150,
+     "chaos": 12
+    },
+    "items": [
+     {
+      "id": "divine",
+      "name": "Divine Orb"
+     },
+     {
+      "id": "exalted",
+      "name": "Exalted Orb"
+     },
+     {
+      "id": "chaos",
+      "name": "Chaos Orb"
+     }
+    ]
+   },
+   "lines": [
+    {
+     "id": "atmohua",
+     "primaryValue": 0.3,
+     "volumePrimaryValue": 40
+    }
+   ],
+   "items": [
+    {
+     "id": "atmohua",
+     "name": "Soul Core of Atmohua"
+    }
+   ]
+  }
+ },
+ "uniques": {
+  "UniqueAccessories": {
+   "core": {
+    "primary": "divine",
+    "rates": {
+     "exalted": 150,
+     "chaos": 12
+    },
+    "items": [
+     {
+      "id": "divine",
+      "name": "Divine Orb"
+     },
+     {
+      "id": "exalted",
+      "name": "Exalted Orb"
+     },
+     {
+      "id": "chaos",
+      "name": "Chaos Orb"
+     }
+    ]
+   },
+   "lines": [
+    {
+     "name": "Headhunter",
+     "baseType": "Heavy Belt",
+     "primaryValue": 312,
+     "listingCount": 41
+    },
+    {
+     "name": "Defiance of Destiny",
+     "baseType": "Jade Amulet",
+     "primaryValue": 4.2,
+     "listingCount": 63
+    },
+    {
+     "name": "Astramentis",
+     "baseType": "Jade Amulet",
+     "primaryValue": 9.5,
+     "listingCount": 22
+    },
+    {
+     "name": "Revered Resin",
+     "baseType": "Jade Amulet",
+     "primaryValue": 0.02,
+     "listingCount": 150
+    },
+    {
+     "name": "Kalandra's Touch",
+     "baseType": "Ring",
+     "primaryValue": 1.8,
+     "listingCount": 30
+    }
+   ]
+  },
+  "UniqueArmours": {
+   "core": {
+    "primary": "divine",
+    "rates": {
+     "exalted": 150,
+     "chaos": 12
+    },
+    "items": [
+     {
+      "id": "divine",
+      "name": "Divine Orb"
+     },
+     {
+      "id": "exalted",
+      "name": "Exalted Orb"
+     },
+     {
+      "id": "chaos",
+      "name": "Chaos Orb"
+     }
+    ]
+   },
+   "lines": [
+    {
+     "name": "Morior Invictus",
+     "baseType": "Lamellar Mail",
+     "primaryValue": 2.6,
+     "listingCount": 12
+    }
+   ]
+  }
+ }
+}

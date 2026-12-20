@@ -1,0 +1,27 @@
+{
+  "query": {
+    "status": { "option": "securable" },
+    "stats": [
+      { "type": "and", "filters": [
+        { "id": "pseudo.pseudo_total_life", "value": { "min": 50 } },
+        { "id": "pseudo.pseudo_total_chaos_resistance", "value": { "min": 10 } }
+      ] },
+      { "type": "count", "value": { "min": 2 }, "filters": [
+        { "id": "pseudo.pseudo_total_fire_resistance", "value": { "min": 20 } },
+        { "id": "pseudo.pseudo_total_cold_resistance", "value": { "min": 20 } },
+        { "id": "pseudo.pseudo_total_lightning_resistance", "value": { "min": 20 } }
+      ] }
+    ],
+    "filters": {
+      "type_filters": { "filters": {
+        "category": { "option": "accessory.ring" },
+        "rarity": { "option": "nonunique" }
+      } },
+      "misc_filters": { "filters": { "corrupted": { "option": "false" } } },
+      "trade_filters": { "filters": {
+        "price": { "option": "exalted", "max": 50 }
+      } }
+    }
+  },
+  "sort": { "price": "asc" }
+}

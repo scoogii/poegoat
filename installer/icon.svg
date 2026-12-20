@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- PoeGoat app icon: original geometric goat head, dark/gold. MIT licensed with the project. -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="70%">
+      <stop offset="0" stop-color="#23262e"/>
+      <stop offset="1" stop-color="#0b0c0f"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f3d58c"/>
+      <stop offset="0.55" stop-color="#d4a94f"/>
+      <stop offset="1" stop-color="#9c7431"/>
+    </linearGradient>
+    <linearGradient id="horn" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f6e2a8"/>
+      <stop offset="1" stop-color="#b8883a"/>
+    </linearGradient>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="210" fill="url(#bg)"/>
+  <rect x="32" y="32" width="960" height="960" rx="210" fill="none" stroke="#c9a45c" stroke-opacity="0.55" stroke-width="14"/>
+  <!-- horns: thick swept-back curves -->
+  <path d="M430 330 C 380 200, 250 150, 170 230 C 140 262, 150 300, 182 300 C 210 240, 300 230, 360 330 Z" fill="url(#horn)"/>
+  <path d="M594 330 C 644 200, 774 150, 854 230 C 884 262, 874 300, 842 300 C 814 240, 724 230, 664 330 Z" fill="url(#horn)"/>
+  <!-- ears -->
+  <path d="M378 382 L 228 404 C 252 450, 316 466, 392 446 Z" fill="#b98d3f"/>
+  <path d="M646 382 L 796 404 C 772 450, 708 466, 632 446 Z" fill="#b98d3f"/>
+  <!-- head: long faceted shield shape -->
+  <path d="M512 300 L 650 340 L 668 470 L 610 690 L 548 772 L 476 772 L 414 690 L 356 470 L 374 340 Z" fill="url(#gold)"/>
+  <!-- facets -->
+  <path d="M512 300 L 512 772 L 476 772 L 414 690 L 356 470 L 374 340 Z" fill="#000" fill-opacity="0.10"/>
+  <!-- eyes: narrow slits -->
+  <path d="M410 470 L 478 488 L 420 508 Z" fill="#14151a"/>
+  <path d="M614 470 L 546 488 L 604 508 Z" fill="#14151a"/>
+  <!-- nose ridge + nostrils -->
+  <path d="M512 520 L 532 690 L 492 690 Z" fill="#000" fill-opacity="0.13"/>
+  <ellipse cx="490" cy="712" rx="11" ry="7" fill="#14151a"/>
+  <ellipse cx="534" cy="712" rx="11" ry="7" fill="#14151a"/>
+  <!-- beard -->
+  <path d="M470 772 L 554 772 L 512 900 Z" fill="#c99d48"/>
+  <path d="M512 772 L 554 772 L 512 900 Z" fill="#000" fill-opacity="0.12"/>
+</svg>

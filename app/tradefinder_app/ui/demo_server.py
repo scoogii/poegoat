@@ -1,0 +1,235 @@
+"""Browser preview with mocked backends: `python -m app --demo-server` (or `python main.py --demo-server`).
+
+Real code paths, fake network: the real scorer rates realistic mock listings against
+the DEMO build (demo/build9.xml, sample data only), the real price-check code parses mock poe.ninja JSON, the real character-sync code
+reads mock account JSON, and the first search hits a mock 429 so the rate-limit toast shows.
+"""
+from __future__ import annotations
+
+import io
+import json
+import mimetypes
+import tempfile
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict
+
+from .. import paths
+from ..context import build_context
+from ..pricecheck.ninja import NinjaFetcher
+from ..scoring.adapter import ScorerAdapter
+from ..trade.match import check_listing
+from ..trade.transport import HttpResponse
+from .api import Api
+
+DEMO = Path(__file__).resolve().parent.parent / "demo"
+
+
+class DemoShell:
+    def __init__(self):
+        self.ctx = None
+        self.opened = []
+
+    def open_url(self, url, where):
+        self.opened.append((url, where))
+        return "Demo mode: would open the trade site " + ("in the sign-in window" if where == "signin" else "in your browser")
+
+    def open_signin(self):
+        return self.signin_status()
+
+    def signin_status(self):
+        return {"open": True, "on_site": True, "logged_in": True, "url": "https://www.pathofexile.com/my-account",
+                "demo": True}
+
+    def copy_text(self, text):
+        return False      # the page falls back to navigator.clipboard
+
+    def restart_hotkey(self):
+        s = self.ctx.storage.get_settings()
+        self.ctx.prices.hotkey_state = {"active": bool(s.get("pricecheck_enabled")), "key": s.get("hotkey"),
+                                        "message": f"Listening for {s.get('hotkey')} in Path of Exile (demo)"}
+        return self.ctx.prices.hotkey_state
+
+
+class DemoTransport:
+    """Mock pathofexile.com: search, fetch, character-window. First search answers 429 once."""
+
+    def __init__(self, first_search_429: bool = True, parse_lines=None):
+        self.listings = json.loads((DEMO / "listings.json").read_text(encoding="utf-8"))["result"]
+        self.by_id = {l["id"]: l for l in self.listings}
+        self.account = json.loads((DEMO / "account.json").read_text(encoding="utf-8"))
+        self._429 = first_search_429
+        self.parse_lines = parse_lines           # scorer's mod parser, to apply stat filters like the site
+        self.calls = []
+
+    def request(self, method, path, body=None):
+        self.calls.append((method, path))
+        rl = {"x-rate-limit-policy": "trade-search-request-limit", "x-rate-limit-rules": "Ip",
+              "x-rate-limit-ip": "8:10:60,15:60:120", "x-rate-limit-ip-state": "1:10:0,1:60:0"}
+        time.sleep(0.25)
+        if path.startswith("/api/trade2/search/"):
+            if self._429:
+                self._429 = False
+                return HttpResponse(429, {**rl, "retry-after": "4", "x-rate-limit-ip-state": "9:10:4,9:60:0"},
+                                    '{"error":{"code":3,"message":"Rate limit exceeded"}}')
+            ids = [i for i, l in self.by_id.items() if self._within_price(l, body) and self._matches_stats(l, body)]
+            return HttpResponse(200, rl, json.dumps({"id": "DemoQ1d", "result": ids, "total": len(ids) + 41}))
+        if path.startswith("/api/trade2/fetch/"):
+            ids = path.split("/api/trade2/fetch/")[1].split("?")[0].split(",")
+            return HttpResponse(200, {}, json.dumps({"result": [self.by_id[i] for i in ids if i in self.by_id]}))
+        if path.startswith("/api/trade2/data/leagues"):
+            return HttpResponse(200, {}, json.dumps({"result": [
+                {"id": "Conquerors of Wraeclast", "realm": "poe2", "text": "Conquerors of Wraeclast"},
+                {"id": "HC Conquerors of Wraeclast", "realm": "poe2", "text": "HC Conquerors of Wraeclast"},
+                {"id": "Standard", "realm": "poe2", "text": "Standard"}]}))
+        if path.startswith("/character-window/get-characters"):
+            return HttpResponse(200, {}, json.dumps(self.account["characters"]))
+        if path.startswith("/character-window/get-items"):
+            return HttpResponse(200, {}, json.dumps(self.account["items"]))
+        return HttpResponse(404, {}, "{}")
+
+
+    def _matches_stats(self, listing, body):
+        if self.parse_lines is None or not body:
+            return True
+        return not check_listing(body, listing, self.parse_lines, groups=("and", "count"))
+
+    RATES = {"exalted": 1.0, "divine": 150.0, "chaos": 12.5}     # same as the demo's poe.ninja data
+
+    def _within_price(self, listing, body):
+        """Mimic trade_filters.price: no option = exalted equivalent, else that currency only."""
+        price = (((body or {}).get("query") or {}).get("filters") or {}).get("trade_filters", {}).get("filters", {}).get("price")
+        if not price or price.get("max") is None:
+            return True
+        p = listing["listing"]["price"]
+        opt = price.get("option")
+        if opt:
+            return p["currency"] == opt and p["amount"] <= price["max"]
+        return p["amount"] * self.RATES.get(p["currency"], 0) <= price["max"] * self.RATES["exalted"]
+
+
+class _Resp:
+    def __init__(self, body: str):
+        self._b = body.encode()
+        self.status = 200
+        self.headers = {"ETag": '"demo"'}
+
+    def read(self):
+        return self._b
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def demo_ninja_opener():
+    data = json.loads((DEMO / "ninja.json").read_text(encoding="utf-8"))
+
+    def opener(req, timeout):
+        url = req.full_url
+        if url.endswith("/economy/leagues"):
+            return _Resp(json.dumps(data["leagues"]))
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        t = q.get("type", [""])[0]
+        if "/exchange/" in url:
+            return _Resp(json.dumps(data["exchange"].get(t) or {"core": data["core"], "lines": [], "items": []}))
+        return _Resp(json.dumps(data["uniques"].get(t) or {"core": data["core"], "lines": []}))
+    return opener
+
+
+DEMO_CHECKS = [
+    "Item Class: Belts\nRarity: Unique\nHeadhunter\nHeavy Belt\n--------\nRequires: Level 60\n--------\nHas 2 Charm Slots",
+    "Item Class: Stackable Currency\nRarity: Currency\nDivine Orb\n--------\nStack Size: 7/20",
+    "Item Class: Socketable\nRarity: Currency\nGreater Glacial Rune\n--------\nStack Size: 3/10",
+    "Item Class: Rings\nRarity: Rare\nGrim Band\nRuby Ring\n--------\nItem Level: 81",
+    "Item Class: Amulets\nRarity: Unique\nJade Amulet\n--------\nUnidentified",
+    "Item Class: Stackable Currency\nRarity: Currency\nOrb of Annulment\n--------\nStack Size: 12/20",
+]
+
+
+def build_demo_context(data_dir: Path):
+    scorer = ScorerAdapter()
+    ctx = build_context(DemoTransport(parse_lines=scorer.mod_parser()), data_dir, demo=True, scorer=scorer,
+                        ninja_fetcher=NinjaFetcher(demo_ninja_opener()),
+                        intervals={"search": 1.0, "fetch": 0.6, "data": 0.5})
+    # Demo only: show the sample reference builds that ship with the scorer (scorer/refs).
+    if scorer.mod is not None and getattr(scorer.mod, "__file__", None):
+        scorer.configure_refs(Path(data_dir) / "refs", seed_from=Path(scorer.mod.__file__).resolve().parent / "refs")
+    shell = DemoShell()
+    ctx.shell, shell.ctx = shell, ctx
+    ctx.prices.sleep = lambda s: None
+    st = ctx.storage
+    st.set_settings({"divine_to_ex": 150.0, "chaos_to_ex": 12.5, "account_name": "YourAccount#1234"})
+    ctx.trade._apply_rates()
+    ctx.trade.save_pob((DEMO / "build9.xml").read_text(encoding="utf-8"))
+    ctx.trade.sync_character("account")                      # real sync code against mock account JSON
+    st.set_settings({"last_synced": time.time() - 4 * 60})
+    ctx.prices.refresh()
+    ctx.prices.db.updated = time.time() - 7 * 60
+    now = time.time()
+    for i, text in enumerate(DEMO_CHECKS):
+        ctx.prices.check_text(text)
+    # spread history timestamps so it reads naturally
+    with st._lock:
+        rows = st.db.execute("SELECT id FROM price_checks ORDER BY id").fetchall()
+        for k, r in enumerate(rows):
+            st.db.execute("UPDATE price_checks SET created_at=? WHERE id=?", (now - (len(rows) - k) * 173, r["id"]))
+        st.db.commit()
+    shell.restart_hotkey()
+    return ctx
+
+
+class Handler(BaseHTTPRequestHandler):
+    api: Api = None
+    web_root: Path = None
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code: int, body: bytes, ctype: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path in ("/", ""):
+            path = "/index.html"
+        f = (self.web_root / path.lstrip("/")).resolve()
+        if not str(f).startswith(str(self.web_root.resolve())) or not f.is_file():
+            return self._send(404, b"not found", "text/plain")
+        self._send(200, f.read_bytes(), mimetypes.guess_type(str(f))[0] or "application/octet-stream")
+
+    def do_POST(self):
+        if self.path != "/api/call":
+            return self._send(404, b"{}", "application/json")
+        n = int(self.headers.get("Content-Length") or 0)
+        req = json.loads(self.rfile.read(n) or b"{}")
+        res = self.api.call(req.get("method"), req.get("args") or {})
+        self._send(200, json.dumps(res, default=str).encode(), "application/json")
+
+
+def serve(port: int = 8765, data_dir: Path = None, block: bool = True):
+    data_dir = Path(data_dir or tempfile.mkdtemp(prefix="tradefinder-demo-"))
+    ctx = build_demo_context(data_dir)
+    Handler.api = Api(ctx)
+    Handler.web_root = paths.web_dir()
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    url = f"http://127.0.0.1:{port}/"
+    if block:
+        print(f"Demo UI on {url}  (mock data; Ctrl+C to stop)")
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            pass
+    else:
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, ctx, url

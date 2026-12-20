@@ -1,0 +1,64 @@
+# PyInstaller spec for PoeGoat (onedir: faster start and fewer antivirus false positives than onefile).
+#   cd app && python -m PyInstaller --noconfirm --clean poegoat.spec
+# Output: app/dist/PoeGoat/PoeGoat.exe (+ _internal/). installer/poegoat.iss packs that folder.
+#
+# Deliberately NOT bundled: tradefinder_app/demo (demo data incl. a sample PoB export) and
+# scorer/refs (the developer's reference builds). New users start with an empty app.
+# installer/check_bundle.py enforces this in CI.
+import re
+import sys
+from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_submodules
+
+HERE = Path(SPECPATH).resolve()            # app/
+ROOT = HERE.parent
+SCORER = ROOT / "scorer"
+ICON = ROOT / "installer" / "poegoat.ico"
+VERSION = re.search(r'__version__\s*=\s*"([^"]+)"', (HERE / "tradefinder_app" / "__init__.py").read_text()).group(1)
+
+hidden = [m for m in collect_submodules("tradefinder_app") if not m.startswith("tradefinder_app.demo")]
+hidden += ["scorer"]
+if sys.platform == "win32":
+    hidden += ["pynput.keyboard._win32", "pynput.mouse._win32"]
+
+version_info = None
+if sys.platform == "win32":
+    from PyInstaller.utils.win32.versioninfo import (FixedFileInfo, StringFileInfo, StringStruct, StringTable,
+                                                     VarFileInfo, VarStruct, VSVersionInfo)
+    nums = tuple(int(x) for x in VERSION.split("-")[0].split(".")) + (0,)
+    version_info = VSVersionInfo(
+        ffi=FixedFileInfo(filevers=nums, prodvers=nums),
+        kids=[StringFileInfo([StringTable("040904B0", [
+            StringStruct("CompanyName", "PoeGoat"),
+            StringStruct("FileDescription", "PoeGoat - Path of Exile 2 companion"),
+            StringStruct("FileVersion", VERSION),
+            StringStruct("InternalName", "PoeGoat"),
+            StringStruct("LegalCopyright", "MIT License"),
+            StringStruct("OriginalFilename", "PoeGoat.exe"),
+            StringStruct("ProductName", "PoeGoat"),
+            StringStruct("ProductVersion", VERSION)])]),
+            VarFileInfo([VarStruct("Translation", [1033, 1200])])])
+
+a = Analysis(
+    [str(HERE / "main.py")],
+    pathex=[str(HERE), str(SCORER)],
+    datas=[
+        (str(SCORER / "bases.json"), "."),
+        (str(HERE / "tradefinder_app" / "ui" / "web"), "tradefinder_app/ui/web"),
+    ],
+    hiddenimports=hidden,
+    excludes=["tradefinder_app.demo", "tkinter", "unittest", "pydoc_data"],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+exe = EXE(
+    pyz, a.scripts, [],
+    exclude_binaries=True,
+    name="PoeGoat",
+    console=False,
+    icon=str(ICON) if ICON.exists() else None,
+    version=version_info,
+    upx=False,
+)
+coll = COLLECT(exe, a.binaries, a.datas, name="PoeGoat", upx=False)

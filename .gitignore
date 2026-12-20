@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Build output (PyInstaller, Inno Setup) - GitHub Actions builds these
+build/
+dist/
+dist-installer/
+*.spec.bak
+
+# Local app data / secrets that must never be committed
+*.sqlite3
+*.sqlite3-*
+update_check.json
+ninja_cache.json
+.env
+*.pem
+*.pfx
+*.key
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

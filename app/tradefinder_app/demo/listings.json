@@ -1,0 +1,486 @@
+{
+ "result": [
+  {
+   "id": "1d85d503bcd68d85a0fb78c4dd931167bf5e5754a474b47852818100e6363180",
+   "listing": {
+    "method": "psapi",
+    "indexed": "2026-12-20T09:48:00Z",
+    "account": {
+     "name": "Kaelthas#4412",
+     "online": null
+    },
+    "price": {
+     "type": "~price",
+     "amount": 8,
+     "currency": "exalted"
+    },
+    "hideout_token": "DEMO-TOKEN-SHOULD-BE-STRIPPED"
+   },
+   "item": {
+    "verified": true,
+    "frameType": 2,
+    "rarity": "Rare",
+    "ilvl": 81,
+    "identified": true,
+    "name": "Doom Loop",
+    "typeLine": "Amethyst Ring",
+    "baseType": "Amethyst Ring",
+    "requirements": [
+     {
+      "name": "Level",
+      "values": [
+       [
+        "70",
+        0
+       ]
+      ],
+      "displayMode": 0
+     }
+    ],
+    "implicitMods": [
+     "+9% to [Resistances|Chaos Resistance]"
+    ],
+    "explicitMods": [
+     "+131 to maximum [Life|Life]",
+     "+29% to [Resistances|Cold Resistance]",
+     "+34% to [Resistances|Lightning Resistance]",
+     "+18% to [Resistances|Chaos Resistance]",
+     "Adds 9 to 17 [Fire|Fire] damage to [Attack|Attacks]"
+    ]
+   }
+  },
+  {
+   "id": "8638f432c7e120a0bf21bd673888fefad80207baba10a805912f163847e9516b",
+   "listing": {
+    "method": "psapi",
+    "indexed": "2026-12-20T09:15:00Z",
+    "account": {
+     "name": "MiraLuna#0921",
+     "online": null
+    },
+    "price": {
+     "type": "~price",
+     "amount": 12,
+     "currency": "exalted"
+    },
+    "hideout_token": "DEMO-TOKEN-SHOULD-BE-STRIPPED"
+   },
+   "item": {
+    "verified": true,
+    "frameType": 2,
+    "rarity": "Rare",
+    "ilvl": 82,
+    "identified": true,
+    "name": "Viper Coil",
+    "typeLine": "Amethyst Ring",
+    "baseType": "Amethyst Ring",
+    "requirements": [
+     {
+      "name": "Level",
+      "values": [
+       [
+        "70",
+        0
+       ]
+      ],
+      "displayMode": 0
+     }
+    ],
+    "implicitMods": [
+     "+11% to [Resistances|Chaos Resistance]"
+    ],
+    "explicitMods": [
+     "+158 to maximum [Life|Life]",
+     "+38% to [Resistances|Fire Resistance]",
+     "+28% to [Resistances|Chaos Resistance]",
+     "+24 to [Strength|Strength]"
+    ]
+   }
+  },
+  {
+   "id": "ccec78c3edac2aad21b3d688ba0f41540038deb4f0fb896a2c599c93388ccc4d",
+   "listing": {
+    "method": "psapi",
+    "indexed": "2026-12-20T09:52:00Z",
+    "account": {
+     "name": "Oriath_Trader#7781",
+     "online": null
+    },
+    "price": {
+     "type": "~price",
+     "amount": 25,
+     "currency": "exalted"
+    },
+    "hideout_token": "DEMO-TOKEN-SHOULD-BE-STRIPPED"
+   },
+   "item": {
+    "verified": true,
+    "frameType": 2,
+    "rarity": "Rare",
+    "ilvl": 80,
+    "identified": true,
+    "name": "Storm Knot",
+    "typeLine": "Sapphire Ring",
+    "baseType": "Sapphire Ring",
+    "requirements": [
+     {
+      "name": "Level",
+      "values": [
+       [
+        "70",
+        0
+       ]
+      ],
+      "displayMode": 0
+     }
+    ],
+    "implicitMods": [
+     "+20% to [Resistances|Cold Resistance]"
+    ],
+    "explicitMods": [
+     "+118 to maximum [Life|Life]",
+     "+41% to [Resistances|Lightning Resistance]",
+     "+23% to [Resistances|Chaos Resistance]",
+     "+19 to [Dexterity|Dexterity]"
+    ]
+   }
+  },
+  {
+   "id": "99ed05f893adbe1ce2ed28bb06c25b3b9c2543c3338c01cafad049ffcee20fc2",
+   "listing": {
+    "method": "psapi",
+    "indexed": "2026-12-20T09:57:00Z",
+    "account": {
+     "name": "Sekhema#1290",
+     "online": null
+    },
+    "price": {
+     "type": "~price",
+     "amount": 40,
+     "currency": "exalted"
+    },
+    "hideout_token": "DEMO-TOKEN-SHOULD-BE-STRIPPED"
+   },
+   "item": {
+    "verified": true,
+    "frameType": 2,
+    "rarity": "Rare",
+    "ilvl": 83,
+    "identified": true,
+    "name": "Grim Band",
+    "typeLine": "Ruby Ring",
+    "baseType": "Ruby Ring",
+    "requirements": [
+     {
+      "name": "Level",
+      "values": [
+       [
+        "70",
+        0
+       ]
+      ],
+      "displayMode": 0
+     }
+    ],
+    "implicitMods": [
+     "+22% to [Resistances|Fire Resistance]"
+    ],
+    "explicitMods": [
+     "+142 to maximum [Life|Life]",
+     "+35% to [Resistances|Cold Resistance]",
+     "+37% to [Resistances|Lightning Resistance]",
+     "+17 to [Intelligence|Intelligence]"
+    ]
+   }
+  },
+  {
+   "id": "9cc6a34dd23903da1a9c10bb5a7abdc91cc6d56c2eae52a87650f3e3a0d21435",
+   "listing": {
+    "method": "psapi",
+    "indexed": "2026-12-20T09:00:00Z",
+    "account": {
+     "name": "Zarokh#3301",
+     "online": null
+    },
+    "price": {
+     "type": "~price",
+     "amount": 15,
+     "currency": "exalted"
+    },
+    "hideout_token": "DEMO-TOKEN-SHOULD-BE-STRIPPED"
+   },
+   "item": {
+    "verified": true,
+    "frameType": 2,
+    "rarity": "Rare",
+    "ilvl": 79,
+    "identified": true,
+    "name": "Rune Spiral",
+    "typeLine": "Topaz Ring",
+    "baseType": "Topaz Ring",
+    "requirements": [
+     {
+      "name": "Level",
+      "values": [
+       [
+        "69",
+        0
+       ]
+      ],
+      "displayMode": 0
+     }
+    ],
+    "implicitMods": [
+     "+21% to [Resistances|Lightning Resistance]"
+    ],
+    "explicitMods": [
+     "+97 to maximum [Life|Life]",
+     "+31% to [Resistances|Cold Resistance]",
+     "+14% to [Resistances|Chaos Resistance]",
+     "+12 to all [Attributes|Attributes]"
+    ]
+   }
+  },
+  {
+   "id": "a46871de15e0fdb99418ffadf4ea0f8177d9715d8ea38919fea31ff847749cdf",
+   "listing": {
+    "method": "psapi",
+    "indexed": "2026-12-20T09:40:00Z",
+    "account": {
+     "name": "Tibbs#0007",
+     "online": null
+    },
+    "price": {
+     "type": "~price",
+     "amount": 3,
+     "currency": "exalted"
+    },
+    "hideout_token": "DEMO-TOKEN-SHOULD-BE-STRIPPED"
+   },
+   "item": {
+    "verified": true,
+    "frameType": 2,
+    "rarity": "Rare",
+    "ilvl": 74,
+    "identified": true,
+    "name": "Ember Grip",
+    "typeLine": "Gold Ring",
+    "baseType": "Gold Ring",
+    "requirements": [
+     {
+      "name": "Level",
+      "values": [
+       [
+        "64",
+        0
+       ]
+      ],
+      "displayMode": 0
+     }
+    ],
+    "implicitMods": [
+     "+8% increased Rarity of Items found"
+    ],
+    "explicitMods": [
+     "+65 to maximum [Life|Life]",
+     "+30% to [Resistances|Fire Resistance]",
+     "Adds 12 to 22 [Fire|Fire] damage to [Attack|Attacks]",
+     "+60 to maximum [Mana|Mana]"
+    ]
+   }
+  },
+  {
+   "id": "86c06f9d23d2f72b799de9b0d62b7ca50738fee9479d5a5d605716d639ebf241",
+   "listing": {
+    "method": "psapi",
+    "indexed": "2026-12-20T09:45:00Z",
+    "account": {
+     "name": "Valako#5550",
+     "online": null
+    },
+    "price": {
+     "type": "~price",
+     "amount": 1,
+     "currency": "divine"
+    },
+    "hideout_token": "DEMO-TOKEN-SHOULD-BE-STRIPPED"
+   },
+   "item": {
+    "verified": true,
+    "frameType": 2,
+    "rarity": "Rare",
+    "ilvl": 82,
+    "identified": true,
+    "name": "Woe Circle",
+    "typeLine": "Lazuli Ring",
+    "baseType": "Lazuli Ring",
+    "requirements": [
+     {
+      "name": "Level",
+      "values": [
+       [
+        "70",
+        0
+       ]
+      ],
+      "displayMode": 0
+     }
+    ],
+    "implicitMods": [
+     "+20 to maximum [Mana|Mana]"
+    ],
+    "explicitMods": [
+     "+125 to maximum [Life|Life]",
+     "+26% to [Resistances|Cold Resistance]",
+     "+30% to [Resistances|Lightning Resistance]",
+     "+21% to [Resistances|Chaos Resistance]",
+     "+18 to [Strength|Strength]"
+    ]
+   }
+  },
+  {
+   "id": "c2c22219d0cddeabc8bf4fc8747b62a2d759f1bcccfcf79530746344a33d7978",
+   "listing": {
+    "method": "psapi",
+    "indexed": "2026-12-20T08:30:00Z",
+    "account": {
+     "name": "Hargan#8000",
+     "online": null
+    },
+    "price": {
+     "type": "~price",
+     "amount": 2,
+     "currency": "exalted"
+    },
+    "hideout_token": "DEMO-TOKEN-SHOULD-BE-STRIPPED"
+   },
+   "item": {
+    "verified": true,
+    "frameType": 2,
+    "rarity": "Rare",
+    "ilvl": 70,
+    "identified": true,
+    "name": "Hollow Turn",
+    "typeLine": "Iron Ring",
+    "baseType": "Iron Ring",
+    "requirements": [
+     {
+      "name": "Level",
+      "values": [
+       [
+        "60",
+        0
+       ]
+      ],
+      "displayMode": 0
+     }
+    ],
+    "implicitMods": [
+     "Adds 1 to 4 [Physical|Physical] Damage to [Attack|Attacks]"
+    ],
+    "explicitMods": [
+     "+88 to maximum [Life|Life]",
+     "+27% to [Resistances|Lightning Resistance]",
+     "+25% to [Resistances|Cold Resistance]"
+    ]
+   }
+  },
+  {
+   "id": "0101b73a174762a11d52db0edfe07c6cec2aa48a42f4dc660b87d048d311011b",
+   "listing": {
+    "method": "psapi",
+    "indexed": "2026-12-20T09:27:00Z",
+    "account": {
+     "name": "Doryani#4040",
+     "online": null
+    },
+    "price": {
+     "type": "~price",
+     "amount": 18,
+     "currency": "exalted"
+    },
+    "hideout_token": "DEMO-TOKEN-SHOULD-BE-STRIPPED"
+   },
+   "item": {
+    "verified": true,
+    "frameType": 2,
+    "rarity": "Rare",
+    "ilvl": 81,
+    "identified": true,
+    "name": "Cinder Whorl",
+    "typeLine": "Ruby Ring",
+    "baseType": "Ruby Ring",
+    "requirements": [
+     {
+      "name": "Level",
+      "values": [
+       [
+        "70",
+        0
+       ]
+      ],
+      "displayMode": 0
+     }
+    ],
+    "implicitMods": [
+     "+25% to [Resistances|Fire Resistance]"
+    ],
+    "explicitMods": [
+     "+40% to [Resistances|Cold Resistance]",
+     "+40% to [Resistances|Lightning Resistance]",
+     "+25% to [Resistances|Chaos Resistance]",
+     "+21 to [Dexterity|Dexterity]"
+    ]
+   }
+  },
+  {
+   "id": "f897401dcfe718e1feadca3c81ace7de04eb148befb0603970eaf15339e82001",
+   "listing": {
+    "method": "psapi",
+    "indexed": "2026-12-20T09:55:00Z",
+    "account": {
+     "name": "Ange_Fan#2121",
+     "online": null
+    },
+    "price": {
+     "type": "~price",
+     "amount": 2,
+     "currency": "divine"
+    },
+    "hideout_token": "DEMO-TOKEN-SHOULD-BE-STRIPPED"
+   },
+   "item": {
+    "verified": true,
+    "frameType": 2,
+    "rarity": "Rare",
+    "ilvl": 84,
+    "identified": true,
+    "name": "Dread Coil",
+    "typeLine": "Amethyst Ring",
+    "baseType": "Amethyst Ring",
+    "requirements": [
+     {
+      "name": "Level",
+      "values": [
+       [
+        "70",
+        0
+       ]
+      ],
+      "displayMode": 0
+     }
+    ],
+    "implicitMods": [
+     "+13% to [Resistances|Chaos Resistance]"
+    ],
+    "explicitMods": [
+     "+149 to maximum [Life|Life]",
+     "+33% to [Resistances|Cold Resistance]",
+     "+36% to [Resistances|Lightning Resistance]",
+     "+30% to [Resistances|Chaos Resistance]",
+     "+15 to [Intelligence|Intelligence]"
+    ]
+   }
+  }
+ ]
+}

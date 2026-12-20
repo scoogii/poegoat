@@ -1,0 +1,47 @@
+{
+  "result": [
+    {
+      "id": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "listing": {
+        "method": "psapi",
+        "indexed": "2026-12-20T09:12:00Z",
+        "account": {"name": "SampleSeller#1234"},
+        "price": {"type": "~price", "amount": 2, "currency": "divine"}
+      },
+      "item": {
+        "verified": true, "frameType": 2, "rarity": "Rare", "ilvl": 79,
+        "name": "Tempest Band", "typeLine": "Sapphire Ring", "baseType": "Sapphire Ring",
+        "requirements": [{"name": "Level", "values": [["58", 0]], "displayMode": 0, "type": 62}],
+        "implicitMods": ["+20% to [Resistances|Cold Resistance]"],
+        "explicitMods": [
+          "+97 to maximum [Life|Life]",
+          "+36% to [Resistances|Lightning Resistance]",
+          "+11% to [Resistances|Chaos Resistance]",
+          "+21 to [Dexterity|Dexterity]"
+        ]
+      }
+    },
+    {
+      "id": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "listing": {
+        "method": "psapi",
+        "indexed": "2026-12-20T10:40:00Z",
+        "account": {"name": "SampleSeller#5678"},
+        "price": {"type": "~price", "amount": 1, "currency": "divine"}
+      },
+      "item": {
+        "verified": true, "frameType": 2, "rarity": "Rare", "ilvl": 82,
+        "name": "Corpse Cord", "typeLine": "Heavy Belt", "baseType": "Heavy Belt",
+        "requirements": [{"name": "Level", "values": [["64", 0]], "displayMode": 0, "type": 62}],
+        "implicitMods": ["Has 2 Charm Slots", "+64 to [StunThreshold|Stun Threshold]"],
+        "explicitMods": [
+          "+141 to maximum [Life|Life]",
+          "+180 to [Armour|Armour]",
+          "+28% to [Resistances|Fire Resistance]",
+          "+35% to [Resistances|Lightning Resistance]",
+          "+19% to [Resistances|Chaos Resistance]"
+        ]
+      }
+    }
+  ]
+}

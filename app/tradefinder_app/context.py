@@ -1,0 +1,51 @@
+"""Wires the modules together. Used by the real GUI and by the demo server."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Protocol
+
+from . import GITHUB_REPO, __version__, paths
+from .pricecheck.service import PriceCheckService
+from .scoring.adapter import ScorerAdapter
+from .service import TradeFinderService
+from .storage import Storage
+from .trade.transport import Transport
+from .updater import Updater
+
+
+class Shell(Protocol):
+    """What the GUI layer provides. Real: pywebview windows. Demo: no-ops."""
+    def open_url(self, url: str, where: str) -> str: ...
+    def open_signin(self) -> Dict[str, Any]: ...
+    def signin_status(self) -> Dict[str, Any]: ...
+    def copy_text(self, text: str) -> bool: ...
+    def restart_hotkey(self) -> Dict[str, Any]: ...
+    def quit_app(self) -> None: ...
+
+
+@dataclass
+class AppContext:
+    storage: Storage
+    trade: TradeFinderService
+    prices: PriceCheckService
+    scorer: ScorerAdapter
+    updater: Optional[Updater] = None
+    shell: Any = None
+    demo: bool = False
+    extra: Dict[str, Any] = field(default_factory=dict)
+
+
+def build_context(transport: Transport, data_dir: Optional[Path] = None, *, demo: bool = False,
+                  scorer: Optional[ScorerAdapter] = None, ninja_fetcher=None,
+                  intervals: Optional[Dict[str, float]] = None) -> AppContext:
+    d = Path(data_dir) if data_dir else paths.data_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    storage = Storage(d / "tradefinder.sqlite3")
+    sc = scorer or ScorerAdapter()
+    sc.configure_refs(d / "refs")
+    trade = TradeFinderService(storage, transport, sc, intervals=intervals)
+    prices = PriceCheckService(d / "ninja_cache.json", storage.get_settings, fetcher=ninja_fetcher,
+                               history_sink=storage.add_price_check)
+    updater = Updater(__version__, GITHUB_REPO, d / "update_check.json", enabled=False if demo else None)
+    return AppContext(storage=storage, trade=trade, prices=prices, scorer=sc, updater=updater, demo=demo)

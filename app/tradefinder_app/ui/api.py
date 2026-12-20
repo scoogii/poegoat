@@ -1,0 +1,157 @@
+"""The single JS-facing API. The page calls `backend.call(method, args)`:
+  * in the app:   window.pywebview.api.call(method, args)
+  * in demo mode: POST /api/call {method, args}
+Every method returns {"ok": true, "data": ...} or {"ok": false, "error": "...", "kind": "..."}.
+"""
+from __future__ import annotations
+
+import time
+import traceback
+from typing import Any, Dict
+
+import webbrowser
+
+from .. import GITHUB_REPO, __version__, pob
+from ..character import CharacterSyncError
+from ..context import AppContext
+from ..pricecheck.parser import parse_item
+from ..trade.client import TradeApiError
+from ..trade.query import QueryError, SearchRequest, parse_request_text
+from ..trade.ratelimit import RateLimitHalted
+from ..trade.stats import slots_for_ui, stats_for_ui
+from ..trade.transport import TransportError
+from ..updater import UpdateError
+
+_KIND = {QueryError: "input", pob.PobError: "input", CharacterSyncError: "sync", TradeApiError: "api",
+         RateLimitHalted: "rate_limit", TransportError: "transport", UpdateError: "update"}
+
+
+class Api:
+    def __init__(self, ctx: AppContext):
+        self._ctx = ctx
+
+    # pywebview exposes this one public method
+    def call(self, method: str, args: Dict[str, Any] = None) -> Dict[str, Any]:
+        fn = getattr(self, "_m_" + str(method), None)
+        if fn is None:
+            return {"ok": False, "error": f"Unknown method {method}", "kind": "bug"}
+        try:
+            return {"ok": True, "data": fn(**(args or {}))}
+        except tuple(_KIND) as e:
+            kind = next(k for t, k in _KIND.items() if isinstance(e, t))
+            kind = getattr(e, "kind", kind) if isinstance(e, TradeApiError) else kind
+            return {"ok": False, "error": str(e), "kind": kind}
+        except Exception as e:
+            return {"ok": False, "error": f"Unexpected error: {e}", "kind": "bug",
+                    "trace": traceback.format_exc(limit=4)}
+
+    # ------------------------------------------------------------------ state
+    def _m_get_state(self) -> Dict[str, Any]:
+        c = self._ctx
+        s = c.storage.get_settings()
+        s.pop("account_items", None)
+        b = c.storage.active_build()
+        return {"version": __version__, "demo": c.demo, "settings": s, "slots": slots_for_ui(), "stats": stats_for_ui(),
+                "build": (b or {}).get("summary"), "has_build": b is not None, "scorer": c.scorer.status(),
+                "signin": c.shell.signin_status() if c.shell else {"open": False},
+                "prices": c.prices.status(), "now": time.time()}
+
+    def _m_save_settings(self, values: Dict[str, Any]) -> Dict[str, Any]:
+        c = self._ctx
+        before = c.storage.get_settings()
+        s = c.trade.update_settings(values)
+        if any(before.get(k) != s.get(k) for k in ("hotkey", "pricecheck_enabled", "window_title_must_contain")) and c.shell:
+            s["_hotkey"] = c.shell.restart_hotkey()
+        if before.get("pricecheck_league") != s.get("pricecheck_league"):
+            c.prices.refresh_soon()
+        s.pop("account_items", None)
+        return s
+
+    # ------------------------------------------------------------------ character
+    def _m_character(self) -> Dict[str, Any]:
+        return self._ctx.trade.character_overview()
+
+    def _m_sync_character(self, mode: str = "account", code: str = None, character: str = None) -> Dict[str, Any]:
+        return self._ctx.trade.sync_character(mode, code, character)
+
+    def _m_save_pob(self, code: str) -> Dict[str, Any]:
+        return self._ctx.trade.save_pob(code)
+
+    def _m_add_reference(self, code: str, name: str = None) -> Dict[str, Any]:
+        return self._ctx.trade.add_reference(code, name)
+
+    def _m_remove_reference(self, name: str) -> Dict[str, Any]:
+        return self._ctx.trade.remove_reference(name)
+
+    # ------------------------------------------------------------------ trade finder
+    def _m_parse_request(self, text: str, base: Dict[str, Any] = None) -> Dict[str, Any]:
+        req, notes = parse_request_text(text, SearchRequest.from_dict(base) if base else None)
+        return {"request": req.to_dict(), "notes": notes}
+
+    def _m_preview_query(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ctx.trade.preview(request)
+
+    def _m_start_search(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        r = self._ctx.trade.start_search(request)
+        if "error" in r:
+            raise QueryError(r["error"])
+        return r
+
+    def _m_job_status(self, job_id: str) -> Dict[str, Any]:
+        return self._ctx.trade.job_status(job_id)
+
+    def _m_recent_searches(self) -> Any:
+        return self._ctx.storage.recent_searches(15)
+
+    def _m_load_leagues(self) -> Any:
+        return self._ctx.trade.load_leagues()
+
+    # ------------------------------------------------------------------ links / sign-in
+    def _m_open_link(self, url: str, where: str = None) -> str:
+        where = where or self._ctx.storage.get_settings().get("open_links_in", "browser")
+        if not url.startswith("https://www.pathofexile.com/trade2/"):
+            raise QueryError("Only trade-site search links can be opened from here")
+        return self._ctx.shell.open_url(url, where)
+
+    def _m_copy_text(self, text: str) -> bool:
+        return self._ctx.shell.copy_text(text)
+
+    def _m_open_signin(self) -> Dict[str, Any]:
+        return self._ctx.shell.open_signin()
+
+    def _m_signin_status(self) -> Dict[str, Any]:
+        return self._ctx.shell.signin_status()
+
+    # ------------------------------------------------------------------ price check
+    def _m_prices(self) -> Dict[str, Any]:
+        c = self._ctx
+        return {"status": c.prices.status(), "history": c.storage.price_checks(30)}
+
+    def _m_prices_refresh(self) -> Dict[str, Any]:
+        self._ctx.prices.refresh_soon()
+        return self._ctx.prices.status()
+
+    def _m_price_check_text(self, text: str) -> Dict[str, Any]:
+        """Paste item text in the app instead of using the hotkey (also handy for testing)."""
+        return self._ctx.prices.check_text(text).to_dict()
+
+    def _m_restart_hotkey(self) -> Dict[str, Any]:
+        return self._ctx.shell.restart_hotkey()
+
+    # ------------------------------------------------------------------ updates
+    def _m_update_check(self, force: bool = False) -> Dict[str, Any]:
+        """Startup (force=False: cached for 6 h) and the Settings button (force=True)."""
+        return self._ctx.updater.check(force=bool(force))
+
+    def _m_update_install(self) -> Dict[str, Any]:
+        """Download + SHA-256-verify the installer, start it, then quit so it can replace the app."""
+        u = self._ctx.updater
+        path = u.download()
+        u.launch_installer(path)
+        if self._ctx.shell and hasattr(self._ctx.shell, "quit_app"):
+            self._ctx.shell.quit_app()
+        return {"installing": True, "file": path.name}
+
+    def _m_open_releases(self) -> str:
+        webbrowser.open(f"https://github.com/{GITHUB_REPO}/releases/latest")
+        return "Opened the download page in your browser"

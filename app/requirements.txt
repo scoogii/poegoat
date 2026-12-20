@@ -1,0 +1,8 @@
+# Runtime (Windows 10/11, Python 3.11+)
+pywebview>=5.3,<7      # app window + sign-in window + tooltip (uses the WebView2 runtime built into Windows)
+pynput>=1.7.6          # price-check hotkey (low-level keyboard hook) and the single Ctrl+C it sends
+# Build
+pyinstaller>=6.6
+# The scorer (../scorer/scorer.py) and everything else use only the standard library.
+# Tests: python -m unittest discover -s tests   (no extra packages)
+# Screenshots (optional): playwright  (python tools/screenshots.py)

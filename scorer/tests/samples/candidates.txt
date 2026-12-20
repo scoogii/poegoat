@@ -1,0 +1,55 @@
+Item Class: Rings
+Rarity: Rare
+Doom Loop
+Amethyst Ring
+--------
+Requires: Level 60
+--------
+Item Level: 81
+--------
++11% to Chaos Resistance (implicit)
+--------
++131 to maximum Life
+Adds 9 to 17 Fire damage to Attacks
++34% to Lightning Resistance
++29% to Cold Resistance
++16% to Chaos Resistance
+--------
+Note: ~price 8 exalted
+
+Item Class: Rings
+Rarity: Rare
+Viper Coil
+Amethyst Ring
+--------
+Requires: Level 64
+--------
+Item Level: 82
+--------
++12% to Chaos Resistance (implicit)
+--------
++158 to maximum Life
++27% to Chaos Resistance
++38% to Fire Resistance
++24 to Strength
+--------
+Note: ~price 12 exalted
+
+Item Class: Belts
+Rarity: Rare
+Brood Cord
+Rawhide Belt
+--------
+Requires: Level 56
+--------
+Item Level: 80
+--------
+Has 2 Charm Slots (implicit)
+31% increased Life Recovery from Flasks (implicit)
+--------
++126 to maximum Life
++22% to Fire Resistance
++32% to Lightning Resistance
+8% increased Rarity of Items found
+--------
+Note: ~price 3 exalted

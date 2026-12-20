@@ -1,0 +1,438 @@
+/* PoE2 Trade Finder UI. Talks to Python only via backend.call(method, args). No external assets. */
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = (n, d = 0) => n == null || isNaN(n) ? '—' : Number(n).toLocaleString('en-US', {maximumFractionDigits: d, minimumFractionDigits: 0});
+function ago(ts){ if(!ts) return 'never'; const s = Math.max(0, Date.now()/1000 - ts);
+  if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s/60) + ' min ago';
+  if (s < 86400) return Math.floor(s/3600) + ' h ago'; return Math.floor(s/86400) + ' d ago'; }
+function clock(ts){ return new Date(ts*1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); }
+
+/* ---------------------------------------------------------------- backend */
+const backend = {
+  mode: 'http',
+  async ready(){
+    if (window.pywebview && window.pywebview.api) { this.mode = 'pywebview'; return; }
+    await new Promise(res => { window.addEventListener('pywebviewready', res, {once: true}); setTimeout(res, 700); });
+    if (window.pywebview && window.pywebview.api) this.mode = 'pywebview';
+  },
+  async call(method, args = {}){
+    let r;
+    if (this.mode === 'pywebview') r = await window.pywebview.api.call(method, args);
+    else { const res = await fetch('/api/call', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({method, args})}); r = await res.json(); }
+    if (!r.ok) { const e = new Error(r.error || 'Unknown error'); e.kind = r.kind; throw e; }
+    return r.data;
+  }
+};
+
+/* ---------------------------------------------------------------- toasts */
+function toast(title, msg = '', type = 'info', ms = 5000, key = null){
+  const box = $('#toasts');
+  if (key) { const old = box.querySelector(`[data-key="${key}"]`); if (old) { old.querySelector('b').textContent = title; old.querySelector('span').textContent = msg; return old; } }
+  const t = document.createElement('div'); t.className = 'toast ' + type; if (key) t.dataset.key = key;
+  t.innerHTML = `<div><b></b><span></span></div><button class="x" aria-label="Dismiss">✕</button>`;
+  t.querySelector('b').textContent = title; t.querySelector('span').textContent = msg;
+  t.querySelector('.x').onclick = () => t.remove();
+  box.appendChild(t); if (ms) setTimeout(() => t.remove(), ms); return t;
+}
+
+/* ---------------------------------------------------------------- state */
+const S = { state: null, character: null, page: 'character', results: null, open: new Set(), job: null, lastWaitToast: 0 };
+const TITLES = {character: 'Character', trade: 'Trade Finder', prices: 'Price Check', settings: 'Settings'};
+
+async function loadState(){
+  S.state = await backend.call('get_state');
+  const st = S.state;
+  $('#league-chip').textContent = st.settings.league;
+  $('#demo-chip').hidden = !st.demo;
+  $('#foot-version').textContent = `v${st.version} · scorer: ${st.scorer.mode}`;
+  setSignin(st.signin); setSyncMeta();
+}
+function setSignin(si){
+  const chip = $('#signin-chip'); chip.className = 'chip';
+  let txt = 'Not signed in';
+  if (si && si.open) { if (si.logged_in) { chip.classList.add('ok'); txt = 'Signed in' + (si.demo ? ' (demo)' : ''); }
+    else if (si.on_site) { chip.classList.add('warn'); txt = 'Sign-in window open'; } else { chip.classList.add('warn'); txt = 'Window off-site'; } }
+  chip.querySelector('.chip-text').textContent = txt;
+}
+function setSyncMeta(){
+  const s = S.state.settings;
+  $('#sync-meta').textContent = s.last_synced ? `Synced ${ago(s.last_synced)} · ${s.last_sync_source === 'account' ? 'account' : 'PoB'}` : 'Never synced';
+}
+
+/* ---------------------------------------------------------------- routing */
+function go(page){
+  if (!TITLES[page]) page = 'character';
+  S.page = page;
+  $$('.page').forEach(p => p.hidden = p.id !== 'page-' + page);
+  $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.page === page));
+  $('#page-title').textContent = TITLES[page];
+  if (location.hash !== '#' + page) history.replaceState(null, '', '#' + page);
+  ({character: renderCharacter, trade: renderTradeIfNeeded, prices: renderPrices, settings: renderSettings})[page]();
+}
+window.addEventListener('hashchange', () => go(location.hash.slice(1)));
+
+/* ---------------------------------------------------------------- character */
+const SCORE_FMT = {Life:0, EnergyShield:0, Mana:0, TotalEHP:0, PhysicalMaximumHitTaken:0, Armour:0, CombinedDPS:0};
+async function renderCharacter(force){
+  const el = $('#page-character');
+  if (!S.character || force) {
+    if (!S.character) el.innerHTML = `<div class="grid"><div class="skeleton" style="height:140px"></div><div class="skeleton" style="height:260px"></div></div>`;
+    try { S.character = await backend.call('character'); } catch (e) { el.innerHTML = errorCard('Could not load character', e.message); return; }
+  }
+  const c = S.character;
+  if (!c.has_build) {
+    el.innerHTML = `<div class="empty"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>
+      <h3>No build yet</h3><p>Paste your Path of Building code once. It's saved on this PC, and every listing gets scored against it.</p>
+      <button class="btn btn-gold" onclick="openSync()">Paste PoB code</button></div>`; return;
+  }
+  if (!c.available) { el.innerHTML = errorCard('Scorer unavailable', (c.scorer && c.scorer.error) || 'The scorer could not be loaded; trade results will be sorted by price.'); return; }
+  const srcTag = c.source === 'account' ? `<span class="tag tag-warn">gear from account</span>` : `<span class="tag tag-ok">PoB import</span>`;
+  const statsRows = c.stats.filter(s => s.value != null).map(s => statRow(s)).join('');
+  const needs = c.needs.filter(n => n.current || n.lines.length).map(n => `
+    <div class="need"><div class="need-head"><b>${esc(n.slot)}</b>${n.lines.some(l => /keep the cap/.test(l)) ? '<span class="tag tag-muted">res-critical</span>' : ''}</div>
+      <div class="cur">${esc(n.current || 'empty')}</div>
+      <ul>${n.lines.slice(0, 5).map(l => `<li>${esc(l)}</li>`).join('')}</ul>
+      ${slotKey(n.slot) ? `<button class="btn btn-sm btn-ghost" data-find="${esc(n.slot)}">Find upgrade →</button>` : ''}</div>`).join('');
+  const refs = (c.refs || []).map(r => `<div class="ref"><div><div>${esc(r.name)}</div><div class="arch">${esc(r.archetype)}</div></div>
+      <span class="sim ${r.used ? '' : 'dim'}" title="similarity to your build">${r.similarity.toFixed(2)}${r.used ? '' : ' · unused'}</span>
+      <button class="btn btn-sm btn-ghost btn-danger" data-delref="${esc(r.name)}" aria-label="Remove ${esc(r.name)}">Remove</button></div>`).join('') || '<div class="muted">No reference builds yet.</div>';
+  const snaps = (c.snapshots || []).slice(0, 6).map(s => `<div><span>${esc(s.source === 'account' ? 'Account sync' : 'PoB import')}${s.character ? ' · ' + esc(s.character) : ''}</span><span>${ago(s.created_at)}</span></div>`).join('');
+  el.innerHTML = `
+  <div class="grid">
+    <div class="panel hero">
+      <div><div class="hero-title"><span class="lvl">${c.level}</span><div><h2>${esc(c.ascendancy)}${c.character_name ? ` <span class="muted" style="font-size:16px">· ${esc(c.character_name)}</span>` : ''}</h2>
+        <div class="arch">${esc(c.main_skills.slice(0, 3).join(' · ') || c.archetype)}</div></div></div>
+        <div class="meta">${srcTag}<span class="pill">${esc(c.class)}</span><span class="pill">Synced ${ago(c.last_synced)}</span><span class="pill">${(c.refs || []).filter(r => r.used).length} reference builds</span></div></div>
+      <div class="hero-actions"><button class="btn btn-gold" onclick="openSync()">Sync character</button><button class="btn btn-ghost" onclick="go('trade')">Find upgrades</button></div>
+    </div>
+    <div class="grid cols-3">
+      <div class="panel span-2"><div class="panel-head"><h2>Key stats vs similar builds</h2><span class="dim" style="font-size:12px">median of your reference builds</span></div>
+        <table class="stat-table"><thead><tr><th>Stat</th><th>You</th><th>Ref median</th><th></th></tr></thead><tbody>${statsRows}</tbody></table>
+        <div class="src-note">${esc(c.stats_note)}</div></div>
+      <div class="grid" style="align-content:start">
+        <div class="panel"><div class="panel-head"><h2>Blockers</h2><span class="dim" style="font-size:12px">${c.blockers.length}</span></div>
+          <div class="blockers">${c.blockers.map(b => `<div class="blocker ${b.level}"><i></i><span>${esc(b.text)}</span></div>`).join('') || '<div class="muted">Nothing blocking. Nice.</div>'}</div></div>
+        <div class="panel"><div class="panel-head"><h2>Snapshots</h2></div><div class="snap-list">${snaps || '<div>None yet</div>'}</div></div>
+      </div>
+    </div>
+    <div class="panel"><div class="panel-head"><h2>Shopping list per slot</h2><span class="dim" style="font-size:12px">from the scorer's needs</span></div><div class="needs-grid">${needs}</div></div>
+    <div class="panel"><div class="panel-head"><h2>Reference builds</h2><button class="btn btn-sm" onclick="openModal('#refs-modal')">Add reference builds (paste PoB codes)</button></div><div class="refs-list">${refs}</div></div>
+  </div>`;
+  $$('[data-find]', el).forEach(b => b.onclick = () => { go('trade'); setSlot(slotKey(b.dataset.find)); });
+  $$('[data-delref]', el).forEach(b => b.onclick = async () => { try { S.character = await backend.call('remove_reference', {name: b.dataset.delref}); renderCharacter(); toast('Reference removed', b.dataset.delref, 'ok', 3000); } catch (e) { toast('Could not remove', e.message, 'error'); } });
+}
+function statRow(s){
+  const unit = s.unit || ''; let val = fmt(s.value, 0) + unit, cls = 'v-ok';
+  if (['FireResist','ColdResist','LightningResist'].includes(s.key)) { if (s.value < 75) cls = 'v-bad'; if (s.overcap) val += ` <span class="dim">(+${fmt(s.overcap)})</span>`; }
+  if (s.key === 'ChaosResist' && s.value < 30) cls = s.value < 0 ? 'v-bad' : 'v-warn';
+  if (s.req != null) { if (s.value < s.req) cls = 'v-bad'; val += ` <span class="dim">/ ${fmt(s.req)}</span>`; }
+  if (s.key === 'Spirit' && s.unreserved != null && s.unreserved < 0) { cls = 'v-bad'; val += ` <span class="dim">(${fmt(s.unreserved)} free)</span>`; }
+  let bar = '', bench = '—';
+  if (s.bench != null && s.bench > 0) { bench = fmt(s.bench, 0) + unit; const r = s.value / s.bench, pct = Math.max(4, Math.min(100, r * 100));
+    bar = `<div class="bench-bar ${r < .95 ? 'behind' : r > 1.05 ? 'ahead' : ''}" title="${Math.round(r*100)}% of median"><i style="width:${pct}%"></i></div>`; }
+  return `<tr><td>${esc(s.label)}</td><td class="${cls}">${val}</td><td>${bench}</td><td class="bar">${bar}</td></tr>`;
+}
+
+/* ---------------------------------------------------------------- trade finder */
+const PRESETS = {ring: ['life', 'chaos_res'], amulet: ['life', 'chaos_res'], belt: ['life', 'chaos_res'], boots: ['move_speed', 'life'], helmet: ['life'], body: ['life'], gloves: ['life']};
+const SLOT_MAP = {'Ring 1': 'ring', 'Ring 2': 'ring', 'Amulet': 'amulet', 'Belt': 'belt', 'Helmet': 'helmet', 'Body Armour': 'body', 'Gloves': 'gloves', 'Boots': 'boots', 'Weapon 1': 'crossbow', 'Weapon 1 Swap': 'crossbow'};
+const slotKey = s => SLOT_MAP[s];
+let tradeInit = false;
+function renderTradeIfNeeded(){ if (!tradeInit) initTrade(); }
+function initTrade(){
+  tradeInit = true;
+  const sel = $('#f-slot'); const groups = {};
+  S.state.slots.forEach(s => (groups[s.group] = groups[s.group] || []).push(s));
+  sel.innerHTML = Object.entries(groups).map(([g, list]) => `<optgroup label="${esc(g)}">${list.map(s => `<option value="${s.key}">${esc(s.label)}</option>`).join('')}</optgroup>`).join('');
+  sel.onchange = () => setSlot(sel.value, true);
+  $('#f-allstats').onchange = () => renderStatList(currentWants());
+  $('#f-match').onchange = () => { $('#f-count').hidden = $('#f-match').value !== 'count'; };
+  $('#trade-form').onsubmit = e => { e.preventDefault(); startSearch(); };
+  $('#btn-parse').onclick = parseText;
+  $('#req-text').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); parseText(); } });
+  $('#btn-copylink').onclick = async () => { try { const p = await backend.call('preview_query', {request: readForm()}); copy(p.link, 'Search link copied'); } catch (e) { toast('Check the form', e.message, 'error'); } };
+  $('#btn-opensearch').onclick = async () => { try { const p = await backend.call('preview_query', {request: readForm()}); toast(await backend.call('open_link', {url: p.link}), '', 'ok', 3000); } catch (e) { toast('Check the form', e.message, 'error'); } };
+  const last = S.state.settings.last_request;
+  if (last) applyRequest(last); else { setSlot('ring', true); $('#f-count').hidden = true; }
+  if (!S.results) renderResults();
+}
+function setSlot(key, usePreset){ $('#f-slot').value = key; const wants = usePreset ? (PRESETS[key] || []).map(k => ({key: k, min: null})) : currentWants(); renderStatList(wants); }
+function slotDef(){ return S.state.slots.find(s => s.key === $('#f-slot').value) || S.state.slots[0]; }
+function renderStatList(wants){
+  const all = $('#f-allstats').checked, slot = slotDef();
+  const keys = all ? S.state.stats.map(s => s.key) : Array.from(new Set([...slot.stats, ...wants.map(w => w.key)]));
+  const byKey = Object.fromEntries(S.state.stats.map(s => [s.key, s])), on = Object.fromEntries(wants.map(w => [w.key, w]));
+  $('#stat-list').innerHTML = keys.filter(k => byKey[k]).map(k => { const s = byKey[k], w = on[k];
+    return `<div class="stat-row ${w ? 'on' : ''}"><input type="checkbox" id="st-${k}" data-key="${k}" ${w ? 'checked' : ''}>
+      <label for="st-${k}" title="${esc(s.note || s.label)}">${esc(s.label)}${s.unit ? ` <span class="dim">(${s.unit})</span>` : ''}</label>
+      <input type="number" min="0" step="any" placeholder="min" data-min="${k}" value="${w && w.min != null ? w.min : ''}" aria-label="${esc(s.label)} minimum"></div>`; }).join('');
+  $$('#stat-list .stat-row').forEach(row => { const cb = row.querySelector('input[type=checkbox]'), num = row.querySelector('input[type=number]');
+    cb.onchange = () => row.classList.toggle('on', cb.checked);
+    num.oninput = () => { if (num.value !== '' && !cb.checked) { cb.checked = true; row.classList.add('on'); } }; });
+}
+function currentWants(){ return $$('#stat-list input[type=checkbox]:checked').map(cb => ({key: cb.dataset.key, min: ($(`[data-min="${cb.dataset.key}"]`).value || null)})); }
+function readForm(){
+  const lvl = S.character && S.character.level;
+  return { slot: $('#f-slot').value, rarity: $('#f-rarity').value, stats: currentWants().map(w => ({key: w.key, min: w.min === null ? null : Number(w.min)})),
+    max_price: $('#f-price').value || null, currency: $('#f-currency').value || null, instant_only: $('#f-instant').checked,
+    exclude_corrupted: $('#f-corrupt').checked, explicit_only: $('#f-explicit').checked, match: $('#f-match').value,
+    count_min: Number($('#f-count').value || 1), max_req_level: $('#f-reqlvl').checked && lvl ? lvl : null };
+}
+function applyRequest(r){
+  $('#f-slot').value = r.slot; $('#f-rarity').value = r.rarity || 'nonunique'; $('#f-price').value = r.max_price ?? '';
+  $('#f-currency').value = r.currency || ''; $('#f-instant').checked = r.instant_only !== false; $('#f-corrupt').checked = !!r.exclude_corrupted;
+  $('#f-explicit').checked = !!r.explicit_only; $('#f-match').value = r.match || 'all'; $('#f-count').value = r.count_min || 2; $('#f-count').hidden = $('#f-match').value !== 'count';
+  renderStatList((r.stats || []).map(s => ({key: s.key, min: s.min})));
+}
+async function parseText(){
+  const text = $('#req-text').value.trim(); if (!text) return;
+  try { const r = await backend.call('parse_request', {text, base: readForm()}); applyRequest(r.request); $('#parse-notes').textContent = r.notes.join(' '); }
+  catch (e) { toast('Could not read that', e.message, 'error'); }
+}
+async function startSearch(){
+  const req = readForm();
+  if (!req.stats.length && !confirm('No stats ticked: search the whole slot by price?')) return;
+  let r; try { r = await backend.call('start_search', {request: req}); } catch (e) { toast('Check the form', e.message, 'error'); return; }
+  S.job = r.job_id; S.open.clear(); $('#btn-search').disabled = true;
+  $('#search-status').hidden = false; $('#search-status').classList.remove('wait'); $('#search-status-text').textContent = 'Starting…';
+  $('#results').innerHTML = '<div class="result-list">' + '<div class="skeleton"></div>'.repeat(4) + '</div>';
+  pollJob();
+}
+async function pollJob(){
+  if (!S.job) return;
+  let j; try { j = await backend.call('job_status', {job_id: S.job}); } catch (e) { j = {state: 'error', error: e.message}; }
+  const bar = $('#search-status');
+  if (j.state === 'running') {
+    $('#search-status-text').textContent = j.message; const waiting = j.wait_s != null && /rate limit/i.test(j.message);
+    bar.classList.toggle('wait', waiting);
+    if (waiting) toast('Rate limited', `Waiting ${Math.ceil(j.wait_s)}s before the next request. The trade site sets this pace.`, 'warn', 6000, 'ratelimit');
+    setTimeout(pollJob, 400); return;
+  }
+  S.job = null; bar.hidden = true; $('#btn-search').disabled = false;
+  const rl = $('#toasts [data-key="ratelimit"]'); if (rl) setTimeout(() => rl.remove(), 2500);
+  if (j.state === 'error') { renderSearchError(j); return; }
+  S.results = j.result; renderResults();
+  toast(`${j.result.shown} listings scored`, j.result.cached ? 'From the last minute, no new requests made' : `${j.result.total} matches on the trade site`, 'ok', 3500);
+}
+function renderSearchError(j){
+  const hints = {cloudflare: 'Switch to the sign-in window, finish the Cloudflare check, then search again.', auth: 'Open the sign-in window and sign in to pathofexile.com.',
+    transport: 'Make sure the sign-in window is open on www.pathofexile.com.', rate_limit: 'Wait a few minutes. The app stops after repeated rate-limit errors to protect your account.',
+    query: 'Untick a few stats or check the league in Settings.'};
+  $('#results').innerHTML = errorCard('Search failed', j.error, hints[j.error_kind] || '', j.error_kind === 'auth' || j.error_kind === 'transport' || j.error_kind === 'cloudflare');
+}
+function errorCard(title, msg, hint = '', signinBtn = false){
+  return `<div class="error-card"><h3>${esc(title)}</h3><div>${esc(msg)}</div>${hint ? `<div class="fine" style="color:var(--muted)">${esc(hint)}</div>` : ''}
+    ${signinBtn ? '<div style="margin-top:10px"><button class="btn btn-sm" onclick="openSignin()">Open sign-in window</button></div>' : ''}</div>`;
+}
+function scoreClass(s){ if (s == null) return 's-none'; if (s < 3.5) return 's-bad'; if (s < 4.75) return 's-low'; if (s < 5.75) return 's-mid'; if (s < 7) return 's-good'; return 's-great'; }
+const VERDICT_SHORT = {'clear upgrade': 'UPGRADE+', 'upgrade': 'UPGRADE', 'sidegrade': 'SIDE', 'downgrade': 'WORSE', 'hard fail': 'FAIL'};
+function renderResults(){
+  const box = $('#results'), r = S.results;
+  if (!r) { box.innerHTML = `<div class="empty"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><h3>Find an upgrade</h3>
+    <p>Pick a slot and the stats you need, set a budget, then <b>Search &amp; score</b>.<br>Every listing gets a 0–10 score against your build, with the reasons spelled out.</p></div>`; return; }
+  if (!r.rows.length) { box.innerHTML = `<div class="empty"><h3>No listings matched</h3><p>Lower some minimums, raise the budget, or untick "instant buyout only".</p></div>`; return; }
+  const rows = r.rows.map(row => resultRow(row)).join('');
+  box.innerHTML = `<div class="results-head"><h2>${r.shown} best of ${fmt(r.total)} listings</h2><div class="meta">${r.cached ? 'cached · ' : ''}${r.over_budget_dropped ? `${r.over_budget_dropped} over budget hidden · ` : ''}${r.filter_mismatches ? `${r.filter_mismatches} not matching your stats, listed last · ` : ''}ranked by build fit, then price${r.build_loaded ? '' : ' · <b>no build loaded</b>'}</div></div><div class="result-list">${rows}</div>`;
+  $$('.result', box).forEach(el => {
+    const id = el.dataset.id;
+    el.querySelector('.result-main').onclick = e => { if (e.target.closest('[data-act]')) return; toggleRow(el, id); };
+    el.querySelector('.result-main').onkeydown = e => { if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('[data-act]')) { e.preventDefault(); toggleRow(el, id); } };
+    el.querySelectorAll('[data-act]').forEach(b => b.onclick = async e => { e.stopPropagation(); const row = r.rows.find(x => x.listing_id === id);
+      if (b.dataset.act === 'open') { try { toast(await backend.call('open_link', {url: row.open_link}), 'Click Travel to Hideout there yourself.', 'ok', 3500); } catch (err) { toast('Could not open', err.message, 'error'); } }
+      else copy(row.open_link, 'Listing link copied'); });
+  });
+}
+function toggleRow(el, id){ if (S.open.has(id)) S.open.delete(id); else S.open.add(id); el.classList.toggle('open'); el.querySelector('.result-detail').hidden = !S.open.has(id); el.querySelector('.result-main').setAttribute('aria-expanded', S.open.has(id)); }
+function resultRow(x){
+  const open = S.open.has(x.listing_id), mods = x.mods.filter(m => !/\((implicit|enchant)\)$/.test(m));
+  const price = x.price_amount != null ? `<b>${fmt(x.price_amount, 2)}</b> ${esc(x.price_currency)}` : '—';
+  const eq = x.price_ex != null && x.price_currency !== 'exalted' ? `<span class="eq">≈ ${fmt(x.price_ex, 0)} ex</span>` : '';
+  const reasons = x.reasons.map(t => { const m = t.match(/→\s*([+-]\d+(?:\.\d+)?)\s*$/); const d = m ? parseFloat(m[1]) : null;
+    const cls = /^(FAIL:|Doesn't match filter)/.test(t) ? 'fail' : /^Fix:/.test(t) ? 'fix' : /^(Compared with|Your .* slot is empty|Note:|Not scored)/.test(t) ? 'head' : d > 0 ? 'pos' : d < 0 ? 'neg' : '';
+    const text = m ? t.slice(0, m.index).trim() : t;
+    return `<li class="${cls}"><span>${esc(text)}</span>${m ? `<span class="delta ${d > 0 ? 'p' : d < 0 ? 'n' : ''}">${d > 0 ? '+' : ''}${d.toFixed(2)}</span>` : ''}</li>`; }).join('');
+  const mism = (x.filter_mismatch || []).length ? `<span class="tag tag-bad" title="${esc(x.filter_mismatch.join('; '))}">doesn't match filter</span>` : '';
+  return `<div class="result ${open ? 'open' : ''} ${mism ? 'mismatch' : ''}" data-id="${esc(x.listing_id)}">
+    <div class="result-main" role="button" tabindex="0" aria-expanded="${open}">
+      <div class="rank">${x.rank}</div>
+      <div class="score ${scoreClass(x.score)}" title="${esc(x.verdict || 'not scored')}"><b>${x.score == null ? '–' : x.score.toFixed(1)}</b><small>${esc(VERDICT_SHORT[x.verdict] || (x.score == null ? 'N/A' : ''))}</small></div>
+      <div style="min-width:0"><div class="item-name">${esc(x.name || x.base)} ${mism}</div><div class="item-base">${esc(x.base)}${x.ilvl ? ` · ilvl ${x.ilvl}` : ''}${x.scored_slot ? ` · vs ${esc(x.scored_slot)}` : ''}</div>
+        <div class="modline" title="${esc(mods.join('\n'))}">${esc(mods.join('  ·  '))}</div>
+        <div class="verdict ${x.fails.length ? 'fail' : ''}">${esc(x.summary)}</div></div>
+      <div class="price">${price}${eq}</div>
+      <div class="row-actions"><button class="btn btn-sm" data-act="open" title="Open this listing's search on the trade site">Open on trade site</button>
+        <button class="icon-btn" data-act="copy" title="Copy link" aria-label="Copy link"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg></button>
+        <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></div>
+    </div>
+    <div class="result-detail" ${open ? '' : 'hidden'}>
+      <div><h4 class="label" style="margin:0 0 8px">Why ${x.score == null ? 'unscored' : x.score.toFixed(1) + '/10'}</h4><ul class="reasons">${reasons}</ul></div>
+      <div class="detail-side"><h4>All mods</h4><div class="modlist">${x.mods.map(m => `<span>${esc(m)}</span>`).join('')}</div>
+        <div class="seller">Seller <b>${esc(x.seller)}</b> · listed ${esc((x.indexed || '').replace('T', ' ').replace('Z', ' UTC'))}</div></div>
+    </div></div>`;
+}
+
+/* ---------------------------------------------------------------- price check */
+async function renderPrices(){
+  const el = $('#page-prices');
+  let d; try { d = await backend.call('prices'); } catch (e) { el.innerHTML = errorCard('Price check unavailable', e.message); return; }
+  const st = d.status, hk = st.hotkey || {};
+  const hist = d.history.map(h => `<tr><td class="dim">${clock(h.created_at)}</td><td><div>${esc(h.item)}</div><div class="sub">${esc(h.title)}${h.lines.length ? ' · ' + esc(h.lines[0]) : ''}</div></td>
+     <td><span class="rar rar-${esc(h.rarity)}">${esc(h.rarity)}</span></td><td class="num">${h.ex != null ? (h.kind === 'unid' ? 'up to ' : '') + fmt(h.ex, h.ex < 10 ? 2 : 0) + ' ex' : '—'}</td>
+     <td class="num">${h.ex != null && st.ex_per_div ? fmt(h.ex / st.ex_per_div, 2) + ' div' : ''}</td></tr>`).join('');
+  el.innerHTML = `<div class="grid">
+    <div class="grid cols-3">
+      <div class="panel kpi"><h2>Hotkey</h2><div class="big"><span class="keycap">${esc(hk.key || S.state.settings.hotkey)}</span> <span style="font-size:14px" class="${hk.active ? '' : 'v-warn'}">${hk.active ? 'active' : 'inactive'}</span></div>
+        <div class="sub">${esc(hk.message || '')}</div><div class="sub">Works only while Path of Exile is the focused window. One key press = one Ctrl+C.</div></div>
+      <div class="panel kpi"><h2>League</h2><div class="big">${esc(st.league || '—')}</div><div class="sub">setting: ${esc(S.state.settings.pricecheck_league)} · 1 div = ${fmt(st.ex_per_div, 1)} ex</div>
+        <div class="sub">${fmt(st.n_exchange)} currency-like items · ${fmt(st.n_uniques)} uniques</div></div>
+      <div class="panel kpi"><h2>Last price refresh</h2><div class="big">${st.updated ? ago(st.updated) : (st.refreshing ? 'downloading…' : 'not loaded')}</div>
+        <div class="sub">${st.from_cache ? 'from cache · ' : ''}poe.ninja every ${S.state.settings.refresh_minutes} min (ETag cached)</div>
+        ${st.last_error ? `<div class="sub v-warn">${esc(st.last_error)}</div>` : ''}<div><button class="btn btn-sm" id="btn-pc-refresh" style="margin-top:6px">Refresh now</button></div></div>
+    </div>
+    <div class="grid cols-3">
+      <div class="panel span-2"><div class="panel-head"><h2>Recent checks</h2><span class="dim" style="font-size:12px">${d.history.length}</span></div>
+        ${hist ? `<table class="hist"><thead><tr><th>Time</th><th>Item</th><th>Rarity</th><th style="text-align:right">Each</th><th></th></tr></thead><tbody>${hist}</tbody></table>`
+               : `<div class="empty" style="padding:30px"><h3>No checks yet</h3><p>Hover an item in game and press <span class="keycap">${esc(S.state.settings.hotkey)}</span>.</p></div>`}</div>
+      <div class="panel"><div class="panel-head"><h2>Try it here</h2></div>
+        <p class="muted" style="margin-top:0;font-size:13px">Paste item text (Ctrl+C in game) to check without the hotkey.</p>
+        <textarea id="pc-text" rows="6" placeholder="Item Class: Belts&#10;Rarity: Unique&#10;Headhunter&#10;Heavy Belt"></textarea>
+        <div class="form-actions" style="margin:10px 0"><button class="btn btn-gold btn-sm" id="btn-pc-check">Check price</button></div>
+        <div id="pc-out" class="tt-preview"></div></div>
+    </div></div>`;
+  $('#btn-pc-refresh').onclick = async () => { await backend.call('prices_refresh'); toast('Refreshing prices', 'Downloading from poe.ninja…', 'info', 3000); setTimeout(renderPrices, 2500); };
+  $('#btn-pc-check').onclick = async () => { const r = await backend.call('price_check_text', {text: $('#pc-text').value}); $('#pc-out').innerHTML = tipHtml(r); setTimeout(renderPricesHistoryOnly, 50); };
+}
+async function renderPricesHistoryOnly(){ const keep = $('#pc-text').value, out = $('#pc-out').innerHTML; await renderPrices(); $('#pc-text').value = keep; $('#pc-out').innerHTML = out; }
+function tipHtml(r){ return `<div class="pc-tip k-${esc(r.kind)}"><div class="t">${esc(r.title)}</div>${(r.lines || []).map(l => `<div class="l">${esc(l)}</div>`).join('')}${r.footer ? `<div class="f">${esc(r.footer)}</div>` : ''}</div>`; }
+
+/* ---------------------------------------------------------------- settings */
+function renderSettings(){
+  const s = S.state.settings, el = $('#page-settings');
+  const f = (id, label, input, note = '') => `<label class="field"><span class="label">${label}</span>${input}${note ? `<span class="field-note">${note}</span>` : ''}</label>`;
+  const tg = (id, label, on) => `<label class="toggle"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span></span>${label}</label>`;
+  el.innerHTML = `<div class="settings-grid">
+    <div class="panel"><div class="panel-head"><h2>Trade</h2></div>
+      ${f('s-league', 'League', `<div class="input-row"><input id="s-league" value="${esc(s.league)}"><button class="btn btn-ghost" id="btn-leagues" type="button">Load from site</button></div>`, 'Exactly as in the trade site address bar.')}
+      <div class="grid2">${f('s-max', 'Results per search', `<input id="s-max" type="number" min="5" max="50" value="${s.max_results}">`, 'Max 50; 30 = 3 fetch calls.')}
+      ${f('s-ttl', 'Reuse results for (s)', `<input id="s-ttl" type="number" min="0" value="${s.cache_ttl_s}">`, 'Repeat searches inside this window make no requests.')}</div>
+      <div class="grid2">${f('s-open', 'Open trade links in', `<select id="s-open"><option value="browser">My default browser</option><option value="signin">The sign-in window</option></select>`)}
+      ${f('s-fmt', 'Link format', `<select id="s-fmt"><option value="q">Readable (?q=)</option><option value="b64">Short (PoB style)</option></select>`)}</div></div>
+    <div class="panel"><div class="panel-head"><h2>Currency rates</h2></div>
+      <div class="grid2">${f('s-div', '1 Divine = … Exalted', `<input id="s-div" type="number" step="any" value="${s.divine_to_ex}">`)}${f('s-chaos', '1 Chaos = … Exalted', `<input id="s-chaos" type="number" step="any" value="${s.chaos_to_ex}">`)}</div>
+      <p class="fine">Used to compare prices listed in different currencies. Price Check shows poe.ninja's live rate: 1 div = ${fmt(S.state.prices.ex_per_div, 1)} ex.</p></div>
+    <div class="panel"><div class="panel-head"><h2>Price check</h2></div>
+      <div class="toggles" style="grid-template-columns:1fr">${tg('s-pc-on', 'Enable the in-game price check hotkey', s.pricecheck_enabled)}</div>
+      <div class="grid2">${f('s-hotkey', 'Hotkey', `<input id="s-hotkey" value="${esc(s.hotkey)}">`, 'e.g. F1, F2, ctrl+d, alt+q. Avoid Ctrl+D if you use Exiled Exchange 2.')}
+      ${f('s-pcl', 'Price league', `<input id="s-pcl" value="${esc(s.pricecheck_league)}">`, '"auto" = poe.ninja\'s current league.')}</div>
+      <div class="grid2">${f('s-refresh', 'Refresh every (min)', `<input id="s-refresh" type="number" min="10" value="${s.refresh_minutes}">`)}
+      ${f('s-title', 'Window title must contain', `<input id="s-title" value="${esc(s.window_title_must_contain)}" placeholder="(any)">`, 'Set to "Path of Exile 2" if you also play PoE1.')}</div>
+      <div class="grid2">${f('s-tt', 'Tooltip hides after (ms)', `<input id="s-tt" type="number" min="1000" value="${s.tooltip_timeout_ms}">`)}${f('s-px', '…or mouse moves (px)', `<input id="s-px" type="number" min="5" value="${s.tooltip_move_px}">`)}</div></div>
+    <div class="panel"><div class="panel-head"><h2>Account &amp; privacy</h2></div>
+      <div class="grid2">${f('s-acct', 'Account name (optional)', `<input id="s-acct" value="${esc(s.account_name)}" placeholder="Name#1234">`)}${f('s-char', 'Character (optional)', `<input id="s-char" value="${esc(s.character_name)}">`)}</div>
+      <div class="toggles" style="grid-template-columns:1fr">${tg('s-remember', 'Stay signed in between launches (WebView2 keeps its own cookies)', s.remember_signin)}</div>
+      <p class="fine">The app never sees or stores your password and never reads cookies. Your PoB code, searches and price history stay in a local SQLite file. The trade API is unofficial: the app searches only when you click, at a human pace.</p></div>
+    <div class="panel" id="about-panel"><div class="panel-head"><h2>About &amp; updates</h2></div>
+      <p style="margin:0 0 10px">PoeGoat <b>${esc(S.state.version)}</b></p>
+      <div class="input-row"><button class="btn btn-ghost" type="button" id="btn-update-check">Check for updates</button>
+        <button class="btn btn-gold" type="button" id="btn-update-install" hidden>Update</button></div>
+      <p class="fine" id="update-line">PoeGoat checks GitHub for a new version when it starts (at most every 6 hours).</p></div>
+  </div>
+  <div class="save-bar"><button class="btn btn-gold btn-lg" id="btn-save-settings">Save settings</button></div>`;
+  $('#s-open').value = s.open_links_in; $('#s-fmt').value = s.link_format;
+  $('#btn-leagues').onclick = async () => { try { const l = await backend.call('load_leagues'); toast('Leagues on the trade site', l.map(x => x.id).join(' · '), 'info', 8000); } catch (e) { toast('Could not load leagues', e.message, 'error'); } };
+  $('#btn-save-settings').onclick = saveSettings;
+  $('#btn-update-check').onclick = () => checkUpdates(true);
+  $('#btn-update-install').onclick = installUpdate;
+  if (S.update) showUpdateInSettings(S.update);
+}
+
+/* ---------------------------------------------------------------- updates */
+function showUpdateInSettings(u){
+  const line = $('#update-line'), btn = $('#btn-update-install'); if (!line) return;
+  line.textContent = u.message || '';
+  if (u.status === 'available') { btn.hidden = false; btn.textContent = u.can_install ? `Update to v${u.latest}` : 'Open download page'; }
+  else btn.hidden = true;
+}
+async function checkUpdates(force){
+  const b = $('#btn-update-check'); if (b) b.disabled = true;
+  if (force && $('#update-line')) $('#update-line').textContent = 'Checking GitHub for a newer version…';
+  try {
+    const u = S.update = await backend.call('update_check', {force});
+    showUpdateInSettings(u);
+    if (u.status === 'available') {
+      const t = toast(`Update to v${u.latest} available`, u.can_install ? 'Installs in a few seconds; PoeGoat restarts by itself.' : 'Download it from the Releases page.', 'ok', 0, 'update');
+      if (t && !t.querySelector('.btn')) { const x = document.createElement('button'); x.className = 'btn btn-gold'; x.style.marginTop = '8px';
+        x.textContent = u.can_install ? `Update to v${u.latest}` : 'Open download page'; x.onclick = installUpdate; t.firstElementChild.appendChild(x); }
+    } else if (force) toast(u.status === 'up_to_date' ? 'Up to date' : 'Update check', u.message, u.status === 'error' ? 'error' : 'info', 5000);
+  } catch (e) { if (force) toast('Update check failed', e.message, 'error'); }
+  finally { if (b) b.disabled = false; }
+}
+async function installUpdate(){
+  const u = S.update || {};
+  if (!u.can_install) { try { await backend.call('open_releases'); } catch (e) { toast('Open this page', u.releases_url || '', 'info', 10000); } return; }
+  $$('#toasts [data-key="update"] .btn, #btn-update-install').forEach(b => b.disabled = true);
+  toast('Downloading update…', 'Checking its SHA-256 checksum, then PoeGoat closes and the installer takes over.', 'info', 0, 'update');
+  try { await backend.call('update_install'); toast('Installing update…', 'PoeGoat will reopen by itself.', 'ok', 0, 'update'); }
+  catch (e) { toast('Update failed', e.message, 'error', 12000, 'update'); $$('#toasts [data-key="update"] .btn, #btn-update-install').forEach(b => b.disabled = false); }
+}
+async function saveSettings(){
+  const v = id => $('#' + id).value, n = id => Number($('#' + id).value), c = id => $('#' + id).checked;
+  try {
+    const s = await backend.call('save_settings', {values: {league: v('s-league').trim(), max_results: n('s-max'), cache_ttl_s: n('s-ttl'), open_links_in: v('s-open'), link_format: v('s-fmt'),
+      divine_to_ex: n('s-div'), chaos_to_ex: n('s-chaos'), pricecheck_enabled: c('s-pc-on'), hotkey: v('s-hotkey').trim() || 'F1', pricecheck_league: v('s-pcl').trim() || 'auto',
+      refresh_minutes: n('s-refresh'), window_title_must_contain: v('s-title'), tooltip_timeout_ms: n('s-tt'), tooltip_move_px: n('s-px'),
+      account_name: v('s-acct').trim(), character_name: v('s-char').trim(), remember_signin: c('s-remember')}});
+    const hk = s._hotkey; delete s._hotkey; S.state.settings = s; $('#league-chip').textContent = s.league;
+    toast('Settings saved', hk ? hk.message : '', 'ok', 3500);
+  } catch (e) { toast('Could not save', e.message, 'error'); }
+}
+
+/* ---------------------------------------------------------------- modals & sync */
+let lastFocus = null;
+function openModal(sel){ lastFocus = document.activeElement; const m = $(sel); m.hidden = false; const f = m.querySelector('input,textarea,button:not([data-close])'); if (f) f.focus(); }
+function closeModal(m){ m.hidden = true; if (lastFocus) lastFocus.focus(); }
+function openSync(){ $('#sync-account').value = S.state.settings.account_name || ''; $('#sync-character').value = S.state.settings.character_name || ''; $('#sync-result').hidden = true; openModal('#sync-modal'); }
+async function doSync(mode){
+  const btn = mode === 'pob' ? $('#btn-sync-pob') : $('#btn-sync-account'), icon = $('#btn-sync-icon'), out = $('#sync-result');
+  btn.disabled = true; icon.classList.add('spinning'); out.hidden = true;
+  try {
+    if (mode === 'account') await backend.call('save_settings', {values: {account_name: $('#sync-account').value.trim(), character_name: $('#sync-character').value.trim()}});
+    const r = await backend.call('sync_character', {mode, code: $('#sync-pob').value, character: $('#sync-character').value.trim() || null});
+    S.character = r.overview; await loadState();
+    out.className = 'sync-result ok'; out.hidden = false;
+    out.textContent = mode === 'pob' ? `Build updated: ${r.overview.archetype}` : `Synced ${r.overview.character_name}'s gear. Stats are from your last PoB import.`;
+    toast('Character synced', mode === 'pob' ? 'From PoB code' : 'Gear from your account', 'ok', 3500);
+    if (S.page === 'character') renderCharacter();
+    setTimeout(() => closeModal($('#sync-modal')), 900);
+  } catch (e) {
+    out.className = 'sync-result err'; out.hidden = false;
+    out.textContent = (mode === 'account' ? 'Account sync failed: ' : '') + e.message + (mode === 'account' ? ' Use "Paste new PoB code" instead.' : '');
+  } finally { btn.disabled = false; icon.classList.remove('spinning'); }
+}
+async function openSignin(){ try { setSignin(await backend.call('open_signin')); toast('Sign in to pathofexile.com', 'Use the new window. Complete any Cloudflare check there yourself.', 'info', 6000); } catch (e) { toast('Could not open sign-in', e.message, 'error'); } }
+async function copy(text, msg){
+  let ok = false; try { await navigator.clipboard.writeText(text); ok = true; } catch (e) { try { ok = await backend.call('copy_text', {text}); } catch (_) {} }
+  if (!ok) { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); ok = document.execCommand('copy'); ta.remove(); }
+  toast(ok ? msg : 'Copy failed', ok ? '' : text, ok ? 'ok' : 'error', 2500);
+}
+
+/* ---------------------------------------------------------------- boot */
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') $$('.modal-backdrop').forEach(m => { if (!m.hidden) closeModal(m); });
+  if (e.altKey && ['1','2','3','4'].includes(e.key)) { e.preventDefault(); go(['character','trade','prices','settings'][+e.key - 1]); }
+  if (e.ctrlKey && e.key.toLowerCase() === 'r') { e.preventDefault(); openSync(); }
+  if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); go('trade'); $('#req-text').focus(); }
+});
+$$('.modal-backdrop').forEach(m => { m.addEventListener('click', e => { if (e.target === m || e.target.closest('[data-close]')) closeModal(m); }); });
+$('#btn-sync').onclick = openSync; $('#btn-sync-icon').onclick = openSync; $('#btn-signin').onclick = openSignin;
+$('#btn-sync-account').onclick = () => doSync('account'); $('#btn-sync-pob').onclick = () => doSync('pob');
+$('#btn-refs-add').onclick = async () => { try { const r = await backend.call('add_reference', {code: $('#refs-input').value}); S.character = r.overview; closeModal($('#refs-modal')); renderCharacter(); toast('Reference builds added', r.added.join(', '), 'ok'); } catch (e) { toast('Could not add', e.message, 'error'); } };
+(async function boot(){
+  await backend.ready();
+  try { await loadState(); } catch (e) { document.body.insertAdjacentHTML('afterbegin', errorCard('Backend not reachable', e.message)); return; }
+  go(location.hash.slice(1) || (S.state.has_build ? 'character' : 'character'));
+  setInterval(async () => { try { const si = await backend.call('signin_status'); setSignin(si); setSyncMeta(); } catch (_) {} }, 15000);
+  if (!S.state.demo) setTimeout(() => checkUpdates(false), 3000);
+})();

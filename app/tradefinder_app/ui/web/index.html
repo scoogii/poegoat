@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PoeGoat</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" aria-label="Main navigation">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" class="brand-mark" aria-hidden="true"><path d="M12 2 4 6v6c0 5 3.4 8.6 8 10 4.6-1.4 8-5 8-10V6l-8-4Z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m12 7 1.6 3.3 3.6.5-2.6 2.5.6 3.6L12 15.2 8.8 16.9l.6-3.6-2.6-2.5 3.6-.5L12 7Z" fill="currentColor"/></svg>
+      <div><div class="brand-name">PoeGoat</div><div class="brand-sub">Path of Exile 2</div></div>
+    </div>
+    <nav>
+      <a href="#character" data-page="character" class="nav-item"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg><span>Character</span><kbd>Alt 1</kbd></a>
+      <a href="#trade" data-page="trade" class="nav-item"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><span>Trade Finder</span><kbd>Alt 2</kbd></a>
+      <a href="#prices" data-page="prices" class="nav-item"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h3l3-8 6 16 3-8h3"/></svg><span>Price Check</span><kbd>Alt 3</kbd></a>
+      <a href="#settings" data-page="settings" class="nav-item"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg><span>Settings</span><kbd>Alt 4</kbd></a>
+    </nav>
+    <div class="sidebar-foot">
+      <div id="signin-chip" class="chip" title="Trade searches run inside the sign-in window, with your own session">
+        <span class="dot"></span><span class="chip-text">Not signed in</span>
+      </div>
+      <button id="btn-signin" class="btn btn-ghost btn-sm">Open sign-in window</button>
+      <div class="foot-note" id="foot-version"></div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="crumbs"><h1 id="page-title">Character</h1><span id="league-chip" class="pill"></span><span id="demo-chip" class="pill pill-gold" hidden>Demo data</span></div>
+      <div class="top-actions">
+        <span class="sync-meta" id="sync-meta">Never synced</span>
+        <button class="icon-btn" id="btn-sync-icon" title="Sync character (Ctrl+R)" aria-label="Sync character">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 21v-5h-5"/></svg>
+        </button>
+        <button class="btn btn-gold" id="btn-sync">Sync character</button>
+      </div>
+    </header>
+
+    <main id="content">
+      <!-- CHARACTER -->
+      <section class="page" id="page-character" aria-labelledby="page-title"></section>
+      <!-- TRADE -->
+      <section class="page" id="page-trade" hidden>
+        <div class="trade-layout">
+          <form class="panel form-panel" id="trade-form" autocomplete="off">
+            <div class="panel-head"><h2>What are you looking for?</h2></div>
+            <label class="field">
+              <span class="label">Quick request <span class="hint">press / to focus</span></span>
+              <div class="input-row">
+                <input id="req-text" type="text" placeholder="e.g. ring 80 life, chaos 15, lightning 25 under 50 ex">
+                <button type="button" class="btn btn-ghost" id="btn-parse" title="Fill the form from the text">Fill</button>
+              </div>
+              <span class="field-note" id="parse-notes"></span>
+            </label>
+            <div class="grid2">
+              <label class="field"><span class="label">Slot</span><select id="f-slot"></select></label>
+              <label class="field"><span class="label">Rarity</span>
+                <select id="f-rarity"><option value="nonunique">Rare / magic</option><option value="unique">Unique</option><option value="any">Any</option></select></label>
+            </div>
+            <div class="field">
+              <div class="label-row"><span class="label">Stats (minimum)</span>
+                <label class="mini-toggle"><input type="checkbox" id="f-allstats"> show all</label></div>
+              <div id="stat-list" class="stat-list"></div>
+            </div>
+            <div class="grid2 price-row">
+              <label class="field"><span class="label">Max price</span>
+                <div class="input-row"><input id="f-price" type="number" min="0" step="any" placeholder="any">
+                <select id="f-currency" class="w-auto"><option value="">ex equiv.</option><option value="exalted">exalted</option><option value="divine">divine</option><option value="chaos">chaos</option></select></div></label>
+              <label class="field"><span class="label">Match</span>
+                <div class="input-row"><select id="f-match" class="w-auto"><option value="all">all stats</option><option value="count">at least</option></select>
+                <input id="f-count" type="number" min="1" value="2" class="w-num" aria-label="at least how many"></div></label>
+            </div>
+            <div class="toggles">
+              <label class="toggle"><input type="checkbox" id="f-instant" checked><span></span>Instant buyout</label>
+              <label class="toggle"><input type="checkbox" id="f-corrupt"><span></span>Not corrupted</label>
+              <label class="toggle" title="Count only explicit mods: ignores runes and implicits (useful for socketable gear)"><input type="checkbox" id="f-explicit"><span></span>Explicit mods</label>
+              <label class="toggle"><input type="checkbox" id="f-reqlvl" checked><span></span>Wearable at my level</label>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-gold btn-lg" id="btn-search">Search &amp; score</button>
+              <button type="button" class="btn btn-ghost" id="btn-copylink" title="Copy a prefilled trade-site link">Copy search link</button>
+              <button type="button" class="btn btn-ghost" id="btn-opensearch">Open on trade site</button>
+            </div>
+            <p class="fine">Never buys, whispers or travels for you. You click <b>Travel to Hideout</b> yourself on the trade site.</p>
+          </form>
+          <div class="results-col">
+            <div id="search-status" class="status-bar" hidden><div class="spinner"></div><span id="search-status-text"></span><div class="progress"><i></i></div></div>
+            <div id="results"></div>
+          </div>
+        </div>
+      </section>
+      <!-- PRICES -->
+      <section class="page" id="page-prices" hidden></section>
+      <!-- SETTINGS -->
+      <section class="page" id="page-settings" hidden></section>
+    </main>
+  </div>
+</div>
+
+<!-- Sync dialog -->
+<div class="modal-backdrop" id="sync-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="sync-title">
+    <div class="modal-head"><h2 id="sync-title">Sync character</h2><button class="icon-btn" data-close aria-label="Close">✕</button></div>
+    <p class="modal-sub">Rebuilds your build profile, scorer benchmarks and the per-slot shopping list. Every sync is saved as a snapshot for progress tracking.</p>
+    <div class="sync-options">
+      <div class="sync-card">
+        <div class="sync-card-head"><h3>From your account</h3><span class="tag tag-warn">experimental</span></div>
+        <p>Pulls your equipped gear through the signed-in pathofexile.com window. Gear only: DPS, EHP, resistances and attributes stay <b>from your last PoB import</b>.</p>
+        <div class="grid2">
+          <label class="field"><span class="label">Account (optional)</span><input id="sync-account" placeholder="Name#1234"></label>
+          <label class="field"><span class="label">Character (optional)</span><input id="sync-character" placeholder="last played"></label>
+        </div>
+        <button class="btn btn-gold" id="btn-sync-account">Sync from account</button>
+        <p class="fine">❓ Unverified for PoE2: uses the legacy character-window endpoints with realm=poe2. Path of Building PoE2 moved to an OAuth API we can't use. If it fails, paste a PoB code instead.</p>
+      </div>
+      <div class="sync-card">
+        <div class="sync-card-head"><h3>Paste new PoB code</h3><span class="tag tag-ok">full stats</span></div>
+        <p>In Path of Building: <b>Import/Export Build → Generate → Copy</b>. Includes computed DPS, EHP and resistances.</p>
+        <textarea id="sync-pob" rows="5" placeholder="eNrtfWuT2ziS..." spellcheck="false"></textarea>
+        <button class="btn btn-gold" id="btn-sync-pob">Use this PoB code</button>
+      </div>
+    </div>
+    <div id="sync-result" class="sync-result" hidden></div>
+  </div>
+</div>
+
+<!-- Reference builds dialog -->
+<div class="modal-backdrop" id="refs-modal" hidden>
+  <div class="modal modal-narrow" role="dialog" aria-modal="true" aria-labelledby="refs-title">
+    <div class="modal-head"><h2 id="refs-title">Add reference builds</h2><button class="icon-btn" data-close aria-label="Close">✕</button></div>
+    <p class="modal-sub">Paste PoB codes of builds like yours (one per line, optionally <code>name | link | code</code>). Open poe.ninja's PoE2 builds page in your browser, filter to your class and skills, and use <b>Copy PoB code</b> on 10–20 characters. The app doesn't crawl poe.ninja (their builds data isn't for third-party use).</p>
+    <textarea id="refs-input" rows="7" spellcheck="false" placeholder="SomeAccount/CharName | https://poe.ninja/... | eNrtfW..."></textarea>
+    <div class="form-actions"><button class="btn btn-gold" id="btn-refs-add">Add builds</button></div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

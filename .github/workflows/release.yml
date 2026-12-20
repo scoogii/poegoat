@@ -1,0 +1,63 @@
+# Builds the Windows installer and publishes a GitHub Release when a version tag is pushed.
+#   python scripts/bump_version.py patch && git commit -am "Release vX.Y.Z" && git tag vX.Y.Z && git push origin main vX.Y.Z
+# Installed copies of PoeGoat find the new release through the GitHub API and update themselves.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write          # create the release and upload its assets
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TAG: ${{ github.ref_name }}
+      REPO: ${{ github.repository }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"   # not 3.15: pythonnet (pywebview's Windows backend) lags new Pythons
+          cache: pip
+          cache-dependency-path: app/requirements-build.txt
+
+      - name: Tag must match __version__
+        run: python scripts/bump_version.py --check-tag "$env:TAG"
+
+      - name: Install build dependencies
+        run: python -m pip install -r app/requirements-build.txt
+
+      - name: Tests (scorer + app)
+        run: |
+          python -m unittest discover -s scorer/tests
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Push-Location app
+          python -m unittest discover -s tests
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Pop-Location
+          python installer/check_iss.py
+
+      - name: Build installer (PyInstaller + Inno Setup) and SHA256SUMS.txt
+        run: ./installer/build_windows.ps1 -Repo "$env:REPO" -InstallTest
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "$env:TAG".TrimStart("v")
+          gh release create "$env:TAG" "dist-installer/PoeGoat-Setup-$v.exe" "dist-installer/SHA256SUMS.txt" `
+            --repo "$env:REPO" --title "PoeGoat $v" --generate-notes --verify-tag --latest
+          if ($LASTEXITCODE -ne 0) { exit 1 }

@@ -1,0 +1,247 @@
+# PoeGoat — PoE2 companion (all-in-one)
+
+A small Windows app for **Path of Exile 2** that does three things in one window:
+
+| Page | What it does |
+|---|---|
+| **Character** | Your build at a glance: key stats compared with similar builds, blockers (uncapped res, missing attributes, over-reserved spirit), and a shopping list for every gear slot. |
+| **Trade Finder** | Searches the official trade site for the slot and stats you choose, then scores every listing **0–10 against your own build** and explains why. You buy it yourself on the trade site. |
+| **Price Check** | Hover an item in game, press **F1**, and a small tooltip shows its poe.ninja price. |
+
+![Character page](screenshots/01-character.png)
+
+---
+
+## 1. Install
+
+**You need:** Windows 10 or 11. The page viewer it uses (Microsoft **WebView2**) is already part of Windows 11 and of up-to-date Windows 10.
+
+### Option A: installer (recommended)
+
+1. Open the **[latest release](https://github.com/scoogii/poegoat/releases/latest)** and download **`PoeGoat-Setup-X.Y.Z.exe`**.
+2. Run it. It installs for your Windows user only (no admin prompt) into `%LOCALAPPDATA%\Programs\PoeGoat` and adds **PoeGoat** to the Start menu: press the Windows key and type "PoeGoat".
+3. PoeGoat updates itself: when a new version is out it shows **Update to vX.Y.Z**; one click downloads it, checks its SHA-256 checksum and reinstalls in a few seconds.
+
+> Windows may say **"Windows protected your PC"** the first time, because the installer isn't code-signed yet. Click **More info → Run anyway**.
+
+### Option B: run from source (developers)
+
+```
+cd app
+py -m pip install -r requirements.txt
+py main.py
+```
+
+---
+
+## 2. First run
+
+1. Start **PoeGoat.exe**. The main window opens on **Character**.
+2. Click **Sync character**, then use **Paste new PoB code**:
+   - In Path of Building: **Import/Export Build → Generate → Copy**.
+   - Paste it in the box and click **Use this PoB code**.
+   - The code is saved on your PC, so you only do this again when your build changes.
+3. Your class, skills, stats and per-slot shopping list appear.
+
+### Sign in (needed for Trade Finder searches)
+
+1. Click **Open sign-in window** (bottom left). A second window opens on **pathofexile.com/login**.
+2. **Sign in there yourself.** If a Cloudflare "are you human" check appears, complete it there.
+3. Leave that window open, or minimise it. The dot at the bottom left turns green when you're signed in.
+
+**The app never sees, types or stores your password.** Searches run *inside* that window, as if you had clicked Search on the trade site yourself. They use your own session and your own internet connection.
+
+---
+
+## 3. Find upgrades (Trade Finder)
+
+![Trade Finder results](screenshots/03-trade-results-expanded.png)
+
+1. Go to **Trade Finder**. You can also click **Find upgrade →** on any slot on the Character page.
+2. Either type a quick request and press **Fill**, for example:
+   `ring 80 life, chaos 15, lightning 25 under 50 ex`
+   or pick the **slot**, tick the **stats** and type their minimum values.
+3. Set **Max price**. "ex equiv." means the price in Exalted Orbs or the equivalent in other currencies.
+4. Keep **Instant buyout** on to see only items you can buy straight from a Merchant tab.
+5. Click **Search & score**. You'll see up to 30 listings, best first:
+   - **Score badge (0–10):** green = clear upgrade, yellow = sidegrade, red = worse or **FAIL** (for example, it would drop a resistance below 75%).
+   - Click a row to see **why**. Each line shows how much it moved the score.
+6. Click **Open on trade site** on the item you like. You land on the trade site, already filtered to that seller and your stats. Click **Travel to Hideout** there yourself.
+
+Other buttons:
+- **Copy search link** copies a ready-made trade-site link for your search, so you can paste it into Discord or your browser.
+- **Open on trade site** (under the form) opens the whole search.
+
+**The app never buys, whispers or travels for you.** It doesn't even keep the buy tokens the trade site sends.
+
+---
+
+## 4. Price check (F1 in game)
+
+![Price check page](screenshots/04-price-check.png)
+
+1. Keep the app running while you play. Windowed or borderless fullscreen works best.
+2. Hover an item and press **F1**. A small tooltip shows next to the mouse:
+
+   ![Tooltip](screenshots/07-ingame-tooltip.png)
+
+3. It disappears when you move the mouse about 40 pixels away or after 6 seconds.
+
+| Item | What you see |
+|---|---|
+| Uniques | The price of that unique |
+| Unidentified uniques | The uniques that use that base, most expensive first |
+| Currency, runes, soul cores, essences, omens, fragments… | The price of one, and of the whole stack |
+| Rare or magic gear | "No fixed price": use Trade Finder instead |
+
+How the hotkey behaves:
+- **F1 only does something while Path of Exile is the active window.** In every other program F1 works normally.
+- Each press sends exactly **one Ctrl+C** (the game's own "copy item" key), reads the text, then puts your clipboard back the way it was. It never presses anything else, never reads the screen (no OCR) and never reads game memory.
+- Prices come from **poe.ninja** and refresh every 30 minutes. The **Price Check** page shows the league, when prices were last refreshed, and your recent checks. You can also paste item text there to test it.
+- To change the key, go to **Settings → Price check → Hotkey**. Examples: `F2`, `ctrl+d`, `alt+q`. Don't use `ctrl+d` if you use Exiled Exchange 2.
+
+**Lightweight alternative:** `app/extras/PoE2PriceCheck.ahk` (AutoHotkey v2, instructions in `extras/PoE2PriceCheck-README.md`) does the same price check on its own, with no app window. Use it if you only want prices. Run **one** of the two, not both, or F1 will be caught twice.
+
+---
+
+## 5. Sync character
+
+![Sync dialog](screenshots/06-sync-dialog.png)
+
+Click **Sync character**, the ↻ icon at the top, or press **Ctrl+R**. The time of the last sync shows next to the icon. Every sync rebuilds your profile, the comparison with similar builds and the shopping list, and saves a snapshot so a future Progress page can show your history.
+
+- **Paste new PoB code** *(always works, full stats)*: the best option after you change gear or passives.
+- **From your account** *(experimental)*: reads your equipped gear through the sign-in window. This updates **gear only**. DPS, EHP, resistances and attributes stay **from your last PoB import**, and the page says so. If it says "not available for PoE2", that's expected (see "What's verified" below); use the PoB code instead.
+
+**Reference builds** (bottom of the Character page): click **Add reference builds (paste PoB codes)** and paste codes of builds like yours, one per line. To get them, open <https://poe.ninja/poe2/builds> in your browser, filter by your class and skills, and use **Copy PoB code** on 10–20 characters. The app compares you with these. It doesn't collect them automatically, because poe.ninja doesn't allow its builds data to be used by other tools.
+
+---
+
+## 6. Settings
+
+![Settings](screenshots/05-settings.png)
+
+- **League:** as it appears in the trade site's address bar. **Load from site** lists the leagues the trade site knows about.
+- **Results per search:** 30 by default, 50 at most.
+- **Open trade links in:** your normal browser (default) or the sign-in window.
+- **Currency rates:** used to compare listings priced in different currencies.
+- **Price check:** on/off, hotkey, price league ("auto" = current league), refresh interval, tooltip timing.
+- **Stay signed in between launches:** WebView2 keeps its own cookies in `%LOCALAPPDATA%\PoeGoat\webview-profile`, like a normal browser. To sign out completely, untick this and restart, or delete that folder.
+
+Your data (build code, searches, price history, snapshots) is in `%LOCALAPPDATA%\PoeGoat\tradefinder.sqlite3` (data from the older `%LOCALAPPDATA%\TradeFinder` folder is copied over once; the old folder is left alone). Uninstalling PoeGoat keeps this folder; delete it by hand to remove everything.
+
+---
+
+## 7. Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| **"Cloudflare check needed"** | Bring the sign-in window to the front, complete the check, then search again. During league launch this can happen every ~15 minutes. |
+| **"Rate limited, waiting Ns"** (orange message) | Normal. The trade site tells the app how fast it may search, and the app waits. Don't restart it to skip the wait. |
+| **"Stopped after repeated rate-limit errors"** | The app stops by itself after 3 refusals in a row to protect your account. Wait 5–10 minutes, then restart the app. |
+| **"Sign-in window is not open" / "not on pathofexile.com"** | Click **Open sign-in window** and make sure it shows www.pathofexile.com, not some other site. |
+| **"Not signed in / session expired"** | Sign in again in the sign-in window. |
+| **The app window is blank or won't start** | WebView2 is missing. Install the **Evergreen Bootstrapper** from <https://developer.microsoft.com/microsoft-edge/webview2/>, then start the app again. |
+| **F1 does nothing** | (1) The game must be the active window. (2) If you run PoE2 as administrator, run PoeGoat as administrator too. (3) Check the Price Check page: the hotkey should say *active*. (4) Make sure the AHK script isn't also running. |
+| **Tooltip doesn't show in game** | Use **windowed** or **borderless fullscreen**. Exclusive fullscreen hides other windows. |
+| **"Prices not loaded yet"** | Wait 30 seconds after starting the app. If it stays, check the error on the Price Check page and the price league in Settings. |
+| **Antivirus warns about the .exe** | PyInstaller apps with a keyboard hook (for F1) are occasionally flagged. The release is built by GitHub Actions from this public source; check the SHA-256 in the release's `SHA256SUMS.txt`, then allow it. |
+| **Scores say "Not scored"** | Paste your PoB code (Character → Sync → Paste new PoB code). Items the scorer can't rate yet (jewels, flasks, some weapons) are sorted by price instead. |
+
+---
+
+## 8. Risks (please read)
+
+- **The trade search API is unofficial.** pathofexile.com's trade pages use it, and so do Exiled Exchange 2, Sidekick and Path of Building, but Grinding Gear Games doesn't support third-party use of it. Their terms (section 7i) forbid reverse-engineering undocumented endpoints, and they can change or block them at any time. This app keeps use small and human-paced to stay in the same tolerated space as those tools:
+  - It searches only when you click.
+  - It makes at most 1 search and a few small fetches at a time, spaced several seconds apart.
+  - It obeys the site's rate-limit headers and stops on repeated refusals.
+  - It reuses results for 2 minutes instead of searching again.
+  - It never polls and never runs live searches.
+- **Use it at a human pace.** Don't hammer the Search button. If you get rate-limited often, slow down.
+- **Account sync** uses an old, undocumented endpoint. It's read-only and runs only when you click.
+- **Buying stays manual.** The app never automates Travel to Hideout, whispers or purchases.
+- **The F1 hotkey** follows the usual one-action-per-key-press rule: one key press sends one Ctrl+C, and nothing else is sent.
+
+The tool isn't affiliated with Grinding Gear Games or poe.ninja.
+
+---
+
+## 9. For developers
+
+### Run, test, preview
+
+```
+cd app
+python -m unittest discover -s tests          # headless, no network
+python main.py --demo-server                    # UI in your browser with mock data: http://127.0.0.1:8765/
+cd .. && python -m app --demo-server            # same, from the repo root
+python tools/screenshots.py                     # re-capture screenshots/ (needs playwright + Chrome/Chromium)
+```
+
+Demo mode runs the **real** code paths against mocked network responses:
+- the real scorer rates mock listings against the **demo** build `tradefinder_app/demo/build9.xml` (sample data, never shipped or used for real users);
+- the real price-check code parses mock poe.ninja JSON;
+- the real character-sync code reads mock account JSON;
+- the first search gets a mock 429, so the rate-limit toast shows.
+
+### Layout (DESIGN.md §9 modules)
+
+```
+app/
+  main.py                     entry: GUI (default) or --demo-server
+  poegoat.spec  requirements.txt  requirements-build.txt  README.md
+  tradefinder_app/
+    trade/      stats.py (slots, verified stat ids) · query.py (request → {query,sort}, text parser, complexity)
+                links.py (Format A ?q= / Format B gzip) · ratelimit.py (X-Rate-Limit-*, Retry-After)
+                client.py (search, fetch ≤10/call, cap 30) · transport.py (fetch() inside the sign-in webview)
+                match.py (checks a listing against the query's and/count stat filters, via the scorer's mod parser)
+    scoring/    adapter.py: thin adapter over ../scorer/scorer.py (+ character overview / refs / snapshots)
+    pricecheck/ parser.py · ninja.py (poe.ninja, ETag) · service.py (refresh, history) · winhook.py (Windows only)
+    updater.py  auto-update from GitHub Releases (SHA-256 checked; see ../SECURITY.md)
+    character.py  account item sync (experimental) → overlay on the PoB profile
+    pob.py      PoB code decode / summary          storage.py  SQLite (WAL) in %LOCALAPPDATA%\PoeGoat
+    service.py  orchestration: search → fetch → score → rank, jobs, sync, refs
+    context.py  wiring           ui/api.py  the one JS-facing API: call(method, args)
+    ui/gui.py   pywebview shell (main, sign-in, tooltip windows)      ui/demo_server.py  browser preview
+    ui/web/     index.html · app.css · app.js · tooltip.html (no CDN, no external assets)
+    demo/       build9.xml, mock listings / account / poe.ninja JSON (make_fixtures.py regenerates them)
+  tests/        query, rate-limit, transport, search+ranking (real scorer), price check, character + API
+  tools/screenshots.py
+  extras/       PoE2PriceCheck.ahk (standalone AutoHotkey price check)
+  screenshots/  UI captures from the demo server
+```
+
+### Scorer integration (`scoring/adapter.py`)
+
+- **Import.** The adapter imports `scorer` from `../scorer`, from `$TRADEFINDER_SCORER_DIR`, or from the PyInstaller bundle.
+- **Modes.** It works in one of three modes:
+  - **native:** used if `scorer.build_profile(pob)` and `scorer.score_listing(profile, listing_json, slot) -> {score, reasons, ...}` exist.
+  - **internal:** today's scorer. It wraps `load_pob_xml → Profile → derive_weights → Benchmark(load_ref_profiles)`, then `parse_trade_json → best_evaluation → explain`.
+  - **stub:** if the scorer is missing or broken. Results are not scored and are sorted by price.
+- **Character page.** It uses `Profile.archetype/main_skills/stats`, `Benchmark.median`, and `slot_needs` (the scorer's `needs`) for each of the `GEAR_SLOTS`.
+- **Reference builds.** These use `save_ref` and `load_ref_profiles`. `scorer.REFS_DIR` is redirected to `%LOCALAPPDATA%\PoeGoat\refs` so it stays writable inside the .exe. Only a source checkout seeds it from `scorer/refs`; the installed app ships no reference builds, so every player adds their own.
+- **Currency rates.** Rates from Settings are pushed into `scorer.CONFIG["currency_to_exalted"]`.
+- **Weights.** Tune scoring weights in `scorer.py` → `CONFIG["weights"]`.
+
+### What's verified and what isn't
+
+| Item | Status |
+|---|---|
+| Query JSON, stat ids, links, rate-limit parsing, ranking, price-check parsing/formatting, character overlay, SQLite | ✅ unit-tested (59 tests), incl. client-side over-budget and stat-filter checks |
+| Scorer integration with the real `scorer.py` + `build9.xml` (Doom Loop 7.7, Viper Coil hard fail, as in the scorer README) | ✅ tested |
+| UI renders and works in Chrome (demo server), all pages, dialogs, toasts | ✅ screenshots in `screenshots/` |
+| PyInstaller one-file bundle finds scorer, refs and web assets | ✅ tested on **Linux** (demo mode); ❓ Windows build not run |
+| pywebview window/start arguments | ✅ checked against pywebview 6.2.1's signatures; ❓ never launched (no display here) |
+| `fetch()` from the sign-in page via `evaluate_js` (start + poll protocol) | ✅ protocol unit-tested with a fake window; ❓ **not tried against the live site.** Expected to work (same-origin, the user's own cookies), but Cloudflare or the site's CSP could interfere. |
+| Live trade2 responses and limits this league | ❓ not tested (this sandbox can't reach pathofexile.com) |
+| Account sync via `character-window/get-characters|get-items?realm=poe2` | ❓ **unverified, probably fails.** PoB2 dropped these endpoints in commit `4e32fb13` (2025-04-05) for OAuth `/character/poe2`, and they only ever served pc/xbox/sony realms. The PoB-code path is the supported one. |
+| `trade_filters.filters.account` narrowing on "Open on trade site" | 🟡 from PoB2 code, not tested live; if ignored, you land on the full search |
+| Hotkey hook (pynput `win32_event_filter` + `suppress_event`), focus check, clipboard save/restore, click-through tooltip | ❓ Windows-only, written against the pynput 1.8.2 and Win32 APIs, **not run**. The clipboard restore keeps text, HTML, files and other memory-based formats; bitmaps are skipped. |
+| poe.ninja endpoints and response parsing | ✅ same logic as the AHK script (unit-tested on mock JSON); ❓ not fetched live here |
+
+### If `evaluate_js` fetch doesn't work (fallback, not implemented)
+
+- The app still builds links: **Copy search link** and **Open on trade site** need no API access at all.
+- Next option: inject a script into the trade page that reads the results the page itself fetched, so the app adds zero extra requests (DESIGN.md §4d, the browser-extension idea).
+- Cookie extraction into a separate HTTP client is deliberately **not** implemented.

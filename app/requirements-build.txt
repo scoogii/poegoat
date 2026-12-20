@@ -1,0 +1,6 @@
+# Exact versions used by the GitHub Actions Windows build (release.yml / ci.yml), Python 3.13.
+# Bump deliberately; the CI build tells you if something broke.
+pywebview==6.2.1
+pythonnet==3.2.1       # pywebview's WebView2 backend on Windows (installed automatically there)
+pynput==1.8.2
+pyinstaller==6.22.3

@@ -1,0 +1,22 @@
+{
+  "query": {
+    "status": { "option": "securable" },
+    "stats": [
+      { "type": "and", "filters": [
+        { "id": "pseudo.pseudo_total_life", "value": { "min": 50 } },
+        { "id": "pseudo.pseudo_total_chaos_resistance", "value": { "min": 15 } },
+        { "id": "pseudo.pseudo_total_lightning_resistance", "value": { "min": 25 } }
+      ] }
+    ],
+    "filters": {
+      "type_filters": { "filters": {
+        "category": { "option": "accessory.ring" },
+        "rarity": { "option": "nonunique" }
+      } },
+      "trade_filters": { "filters": {
+        "price": { "max": 50 }
+      } }
+    }
+  },
+  "sort": { "price": "asc" }
+}

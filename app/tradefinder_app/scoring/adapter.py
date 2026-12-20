@@ -1,0 +1,366 @@
+"""Thin adapter over the scorer agent's ../scorer/scorer.py.
+
+INTERFACE THIS APP EXPECTS (if scorer.py ever exposes it directly, it's used as-is):
+
+    build_profile(pob: str) -> Any
+        pob = PoB code, PoB XML, or a path. Returns an opaque profile object.
+    score_listing(profile, listing_json: dict, slot: str | None = None) -> dict
+        listing_json = ONE element of api/trade2/fetch `result` ({id, listing, item}).
+        slot = PoB slot name ("Ring 1", "Amulet", "Weapon 1", ...) or None to let it choose.
+        Returns at least {"score": float 0-10, "reasons": [str, ...]}; optional keys:
+        "verdict", "summary", "fails", "fixes", "slot", "price_ex", "explain".
+
+Resolution order (mode):
+  "native"   scorer.build_profile + scorer.score_listing exist  -> call them.
+  "internal" scorer.py as of 2026-12-20 (Profile, derive_weights, Benchmark, parse_trade_json,
+             best_evaluation, explain)                           -> wrapped here.
+  "stub"     scorer missing / broken                             -> score=None, results sorted by price.
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib
+import os
+import sys
+import traceback
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+@dataclass
+class ScoreResult:
+    score: Optional[float]                 # 0-10, None = not scored
+    reasons: List[str] = field(default_factory=list)
+    verdict: str = ""
+    summary: str = ""
+    fails: List[str] = field(default_factory=list)
+    fixes: List[str] = field(default_factory=list)
+    slot: Optional[str] = None
+    price_ex: Optional[float] = None
+    explain: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def _candidate_dirs() -> List[Path]:
+    here = Path(__file__).resolve()
+    dirs = []
+    if os.environ.get("TRADEFINDER_SCORER_DIR"):
+        dirs.append(Path(os.environ["TRADEFINDER_SCORER_DIR"]))
+    dirs += [here.parents[3] / "scorer",        # tradefinder/scorer (source checkout)
+             here.parents[2] / "scorer"]        # app/scorer (copied next to the app)
+    if getattr(sys, "_MEIPASS", None):
+        dirs.append(Path(sys._MEIPASS))          # PyInstaller bundle (scorer.py added as module)
+    return dirs
+
+
+class ScorerAdapter:
+    def __init__(self, module: Any = None):
+        self.mod = module
+        self.mode = "stub"
+        self.error = ""
+        self._profiles: Dict[str, Any] = {}
+        if module is None:
+            self._load()
+        else:
+            self._detect()
+
+    # ------------------------------------------------------------------ loading
+    def _load(self) -> None:
+        for d in _candidate_dirs():
+            if (d / "scorer.py").exists() and str(d) not in sys.path:
+                sys.path.insert(0, str(d))
+        try:
+            self.mod = importlib.import_module("scorer")
+        except Exception as e:  # missing, or a syntax error while the other agent is mid-edit
+            self.mod, self.error = None, f"scorer.py could not be imported: {e}"
+            return
+        self._detect()
+
+    def _detect(self) -> None:
+        m = self.mod
+        if callable(getattr(m, "build_profile", None)) and callable(getattr(m, "score_listing", None)):
+            self.mode = "native"
+        elif all(callable(getattr(m, n, None)) for n in
+                 ("Profile", "derive_weights", "parse_trade_json", "best_evaluation", "load_pob_xml")):
+            self.mode = "internal"
+        else:
+            self.mode, self.error = "stub", "scorer.py has neither score_listing() nor the expected internals"
+
+    @property
+    def available(self) -> bool:
+        return self.mode != "stub"
+
+    def status(self) -> Dict[str, Any]:
+        return {"mode": self.mode, "available": self.available, "error": self.error,
+                "path": getattr(self.mod, "__file__", None)}
+
+    # ------------------------------------------------------------------ currency
+    def set_rate(self, currency: str, to_exalted: float) -> None:
+        cfg = getattr(self.mod, "CONFIG", None)
+        if isinstance(cfg, dict) and isinstance(cfg.get("currency_to_exalted"), dict):
+            cfg["currency_to_exalted"][currency] = float(to_exalted)
+
+    def price_in_ex(self, amount: Optional[float], currency: Optional[str], fallback: Dict[str, float]) -> Optional[float]:
+        if amount is None or not currency:
+            return None
+        cur = currency.lower()
+        aliases = getattr(self.mod, "CURRENCY_ALIASES", {}) or {}
+        cur = aliases.get(cur, cur)
+        rates = dict(fallback)
+        cfg = getattr(self.mod, "CONFIG", None)
+        if isinstance(cfg, dict):
+            rates.update(cfg.get("currency_to_exalted") or {})
+        rates.update(fallback)   # user's settings win
+        r = rates.get(cur)
+        return None if r is None else float(amount) * r
+
+    def mod_parser(self):
+        """Returns parse(lines) -> {scorer_stat: value} using the scorer's mod rules, or None."""
+        fn = getattr(self.mod, "parse_mod_lines", None) if self.mod is not None else None
+        if not callable(fn):
+            return None
+        return lambda lines: fn(list(lines))[0]
+
+    # ------------------------------------------------------------------ profile
+    def build_profile(self, pob: str) -> Any:
+        key = hashlib.sha1(pob.encode()).hexdigest()
+        if key in self._profiles:
+            return self._profiles[key]
+        if self.mode == "native":
+            prof = self.mod.build_profile(pob)
+        elif self.mode == "internal":
+            m = self.mod
+            xml = m.load_pob_xml(pob)
+            p = m.Profile(xml, name="you")
+            weights, notes = m.derive_weights(p)
+            bench = None
+            try:
+                refs = m.load_ref_profiles([], use_store=True)
+                bench = m.Benchmark(p, refs)
+            except Exception:
+                bench = None   # benchmark is a bonus; scoring works without it
+            prof = {"p": p, "weights": weights, "notes": notes, "bench": bench}
+        else:
+            prof = None
+        self._profiles[key] = prof
+        return prof
+
+    def describe_profile(self, profile: Any) -> Optional[str]:
+        try:
+            if self.mode == "internal" and profile:
+                return profile["p"].archetype()
+            if self.mode == "native" and hasattr(profile, "archetype"):
+                return profile.archetype()
+        except Exception:
+            pass
+        return None
+
+    # ------------------------------------------------------------------ scoring
+    def score_listing(self, profile: Any, listing_json: Dict[str, Any], slot: Optional[str] = None) -> ScoreResult:
+        if self.mode == "stub" or profile is None:
+            why = self.error or "no build loaded"
+            return ScoreResult(None, [f"Not scored ({why}). Results are sorted by price."])
+        try:
+            if self.mode == "native":
+                return self._from_native(self.mod.score_listing(profile, listing_json, slot))
+            return self._score_internal(profile, listing_json, slot)
+        except Exception as e:
+            return ScoreResult(None, [f"Scorer error: {e}"], explain=traceback.format_exc(limit=3))
+
+    @staticmethod
+    def _from_native(d: Dict[str, Any]) -> ScoreResult:
+        fields = ScoreResult.__dataclass_fields__
+        sr = ScoreResult(score=d.get("score"), **{k: v for k, v in d.items() if k in fields and k != "score"})
+        if sr.score is not None:
+            sr.score = max(0.0, min(10.0, float(sr.score)))
+        return sr
+
+    def _score_internal(self, prof: Dict[str, Any], listing_json: Dict[str, Any], slot: Optional[str]) -> ScoreResult:
+        m = self.mod
+        items = m.parse_trade_json(listing_json)
+        if not items:
+            return ScoreResult(None, ["Listing has no item data"])
+        it = items[0]
+        res = m.best_evaluation(prof["p"], it, slot, prof["weights"], prof["bench"])
+        if res is None:
+            return ScoreResult(None, [f"The scorer can't rate this item type yet ({it.base or '?'}); "
+                                      "sorted by price instead."])
+        reasons = [f"{c.text} → {c.score:+.2f}" for c in sorted(res.contribs, key=lambda c: -abs(c.pts))]
+        if res.old is not None:
+            reasons.insert(0, f"Compared with your {res.slot}: {res.old.label}")
+        else:
+            reasons.insert(0, f"Your {res.slot} slot is empty in the PoB build")
+        reasons += [f"FAIL: {f}" for f in res.fails] + [f"Fix: {f}" for f in res.fixes]
+        reasons += [f"Note: {n}" for n in res.notes]
+        if it.unparsed:
+            reasons.append("Not scored: " + "; ".join(it.unparsed[:4]) + (" …" if len(it.unparsed) > 4 else ""))
+        if res.fails:
+            verdict = "hard fail"
+        else:
+            verdict = ("clear upgrade" if res.score >= 7 else "upgrade" if res.score >= 5.75 else
+                       "sidegrade" if res.score >= 4.25 else "downgrade")
+        summary = ("FAIL: " + "; ".join(res.fails)) if res.fails else ", ".join(res.short[:5])
+        try:
+            explain = m.explain(res)
+        except Exception:
+            explain = ""
+        return ScoreResult(round(float(res.score), 1), reasons, verdict, summary, list(res.fails), list(res.fixes),
+                           res.slot, res.price_ex, explain)
+
+
+# ============================================================================
+# Character page / sync helpers (internal mode only; native mode may add equivalents later)
+# ============================================================================
+import copy as _copy
+import shutil as _shutil
+
+OVERVIEW_STATS = [
+    # key, label, unit, benchmark key (scorer BENCH_STATS) or None
+    ("Life", "Life", "", "Life"), ("EnergyShield", "Energy Shield", "", "EnergyShield"),
+    ("Mana", "Mana", "", None), ("TotalEHP", "Effective HP", "", "TotalEHP"),
+    ("PhysicalMaximumHitTaken", "Max phys hit", "", "PhysicalMaximumHitTaken"),
+    ("Armour", "Armour", "", "Armour"), ("CombinedDPS", "Combined DPS", "", None),
+    ("FireResist", "Fire res", "%", None), ("ColdResist", "Cold res", "%", None),
+    ("LightningResist", "Lightning res", "%", None), ("ChaosResist", "Chaos res", "%", "ChaosResist"),
+    ("Str", "Strength", "", "Str"), ("Dex", "Dexterity", "", "Dex"), ("Int", "Intelligence", "", "Int"),
+    ("Spirit", "Spirit", "", "Spirit"),
+]
+COMPUTED_FROM_POB = {"Life", "EnergyShield", "Mana", "TotalEHP", "PhysicalMaximumHitTaken", "Armour", "CombinedDPS",
+                     "FireResist", "ColdResist", "LightningResist", "ChaosResist", "Str", "Dex", "Int", "Spirit"}
+
+
+def _blockers(p) -> List[Dict[str, str]]:
+    s = p.s
+    out = []
+    for k, label in (("FireResist", "Fire"), ("ColdResist", "Cold"), ("LightningResist", "Lightning")):
+        if k in p.stats and s(k) < 75:
+            out.append({"id": "ele_res_uncapped", "level": "bad", "text": f"{label} res {s(k):.0f}% — below the 75% cap"})
+    if "ChaosResist" in p.stats and s("ChaosResist") < 0:
+        out.append({"id": "chaos_res_low", "level": "bad", "text": f"Chaos res {s('ChaosResist'):.0f}% (negative)"})
+    elif "ChaosResist" in p.stats and s("ChaosResist") < 30:
+        out.append({"id": "chaos_res_low", "level": "warn", "text": f"Chaos res {s('ChaosResist'):.0f}% — aim for 30%+ in endgame"})
+    short = [f"{a} {s(a):.0f}/{s('Req' + a):.0f}" for a in ("Str", "Dex", "Int") if s("Req" + a) > s(a)]
+    if short:
+        out.append({"id": "attr_short", "level": "bad", "text": "Attributes below requirements: " + ", ".join(short)})
+    if "SpiritUnreserved" in p.stats and s("SpiritUnreserved") < 0:
+        out.append({"id": "spirit_over", "level": "bad", "text": f"Spirit over-reserved by {-s('SpiritUnreserved'):.0f}"})
+    if s("ManaPerSecondCost") > 0 and s("ManaPerSecondCost") > s("ManaRegenRecovery") + s("ManaLeechRate", 0):
+        out.append({"id": "mana_sustain", "level": "warn",
+                    "text": f"Mana cost {s('ManaPerSecondCost'):.0f}/s vs regen {s('ManaRegenRecovery'):.0f}/s"})
+    return out
+
+
+def _configure_refs(self, refs_dir: Path, seed_from: Optional[Path] = None) -> None:
+    """Point scorer's reference-build store at the app data folder (writable inside an exe)."""
+    if self.mode != "internal" or not hasattr(self.mod, "REFS_DIR"):
+        return
+    refs_dir = Path(refs_dir)
+    refs_dir.mkdir(parents=True, exist_ok=True)
+    # Seeding is opt-in: scorer/refs holds the developer's own reference builds, which must not
+    # become every player's defaults. Tests and the demo pass seed_from explicitly;
+    # POEGOAT_SEED_REFS=1 restores the old behaviour for a source checkout.
+    if seed_from is None and os.environ.get("POEGOAT_SEED_REFS") != "1":
+        self.mod.REFS_DIR = str(refs_dir)
+        return
+    seed = Path(seed_from) if seed_from else Path(self.mod.REFS_DIR)
+    if seed.is_dir() and seed.resolve() != refs_dir.resolve() and not any(refs_dir.glob("*.xml")):
+        for f in seed.iterdir():
+            if f.suffix in (".xml", ".json"):
+                _shutil.copy2(f, refs_dir / f.name)
+    self.mod.REFS_DIR = str(refs_dir)
+
+
+def _overlay_items(self, profile: Any, items_by_slot: Dict[str, Dict[str, Any]]) -> Any:
+    """New profile whose gear comes from account item JSON; computed stats stay from the PoB import."""
+    if self.mode != "internal" or not profile:
+        return profile
+    p = _copy.copy(profile["p"])
+    p.slots = dict(p.slots)
+    for slot, js in items_by_slot.items():
+        items = self.mod.parse_trade_json({"item": js})
+        if items:
+            it = items[0]
+            if not it.category:
+                it.category = self.mod.SLOT_TO_CATEGORY.get(slot)
+            p.slots[slot] = it
+    return {**profile, "p": p}
+
+
+def _overview(self, profile: Any) -> Dict[str, Any]:
+    if self.mode != "internal" or not profile:
+        return {"available": False, "error": self.error or "No build loaded"}
+    m, p, bench = self.mod, profile["p"], profile.get("bench")
+    stats = []
+    for key, label, unit, bkey in OVERVIEW_STATS:
+        if key == "Armour":
+            val = getattr(p, "defence_total", p.s("Armour"))
+        else:
+            val = p.s(key) if key in p.stats else None
+        med = bench.median(bkey) if (bench and bkey) else None
+        row = {"key": key, "label": label, "unit": unit, "value": val, "bench": med}
+        if key in ("Str", "Dex", "Int"):
+            row["req"] = p.s("Req" + key) or None
+        if key == "Spirit":
+            row["unreserved"] = p.s("SpiritUnreserved") if "SpiritUnreserved" in p.stats else None
+        if key.endswith("Resist") and key != "ChaosResist":
+            row["overcap"] = p.s(key + "OverCap") or 0
+        stats.append(row)
+    needs = []
+    for slot in m.GEAR_SLOTS:
+        try:
+            lines, _q = m.slot_needs(p, slot, bench)
+        except Exception as e:
+            lines = [f"(could not compute: {e})"]
+        it = p.slots.get(slot)
+        needs.append({"slot": slot, "current": it.label if it else None,
+                      "current_summary": it.summary(6) if it else "", "lines": lines})
+    refs = []
+    if bench:
+        for r, sim in bench.all_refs:
+            refs.append({"name": r.name, "archetype": r.archetype(), "similarity": round(sim, 2),
+                         "used": r in bench.refs})
+    return {"available": True, "archetype": p.archetype(), "class": p.cls, "ascendancy": p.ascendancy,
+            "level": p.level, "main_skills": p.main_skills(), "stats": stats, "needs": needs,
+            "blockers": _blockers(p), "refs": refs, "weights_notes": profile.get("notes", [])}
+
+
+def _add_reference(self, code_or_xml: str, name: Optional[str] = None) -> str:
+    if self.mode != "internal":
+        raise RuntimeError("Reference builds need the scorer")
+    xml = self.mod.load_pob_xml(code_or_xml)
+    nm = self.mod.save_ref(xml, name)
+    self._profiles.clear()          # benchmarks change -> rebuild profiles
+    return nm
+
+
+def _remove_reference(self, name: str) -> bool:
+    if self.mode != "internal":
+        return False
+    base = Path(self.mod.REFS_DIR)
+    removed = False
+    for ext in (".xml", ".meta.json"):
+        f = base / (Path(name).name + ext)
+        if f.exists():
+            f.unlink()
+            removed = True
+    self._profiles.clear()
+    return removed
+
+
+def _snapshot(self, profile: Any) -> Dict[str, Any]:
+    if self.mode != "internal" or not profile:
+        return {}
+    p = profile["p"]
+    return {"class": p.cls, "ascendancy": p.ascendancy, "level": p.level, "archetype": p.archetype(),
+            "stats": dict(p.stats), "items": {s: {"label": it.label, "stats": it.stats} for s, it in p.slots.items()}}
+
+
+ScorerAdapter.configure_refs = _configure_refs
+ScorerAdapter.overlay_items = _overlay_items
+ScorerAdapter.overview = _overview
+ScorerAdapter.add_reference = _add_reference
+ScorerAdapter.remove_reference = _remove_reference
+ScorerAdapter.snapshot = _snapshot

@@ -1,0 +1,66 @@
+# Security
+
+## How auto-update is protected
+
+PoeGoat updates itself from this repository's GitHub Releases (`app/tradefinder_app/updater.py`). There is no extra signing key and no other server.
+
+1. **Version check.** The app asks `https://api.github.com/repos/<owner>/<repo>/releases/latest` over HTTPS. It checks at most every 6 hours, plus at most once a minute when you click "Check for updates". GitHub allows 60 unauthenticated requests an hour.
+2. **Assets.** The app accepts only two files from that release:
+   - `PoeGoat-Setup-<same version as the tag>.exe`
+   - `SHA256SUMS.txt`
+
+   Both links must be `https://github.com/<owner>/<repo>/releases/download/...`.
+3. **Host allowlist.** Downloads go over HTTPS only. Every redirect hop must stay on GitHub:
+   - `github.com`
+   - `objects.githubusercontent.com`
+   - `release-assets.githubusercontent.com`
+   - `github-releases.githubusercontent.com`
+
+   The app refuses any other host, plain HTTP, credentials in the URL and non-standard ports.
+4. **Checksum.** The installer's SHA-256 must match its line in `SHA256SUMS.txt`. If it doesn't, the file is deleted and nothing runs.
+5. **Install.** Only the verified file is started, with `/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /UPDATED=1`. The installer is per-user and never asks for admin rights.
+
+### What this protects against, and what it doesn't
+
+**It protects against:**
+- Tampering in transit (HTTPS).
+- Corrupted or partial downloads (SHA-256).
+- Being redirected to a non-GitHub host.
+- Installing an asset that belongs to a different repository or a different version.
+
+**It relies on:**
+- The security of the GitHub account and repository that publish releases.
+- GitHub Actions, which builds every release from the tagged source.
+
+Anyone who can publish a release in this repository can ship an update. The checksum file sits in the same release, so it proves integrity, not authorship.
+
+**To keep that safe:**
+- Use 2FA on the GitHub account. A passkey or security key is best.
+- Don't add collaborators with write access casually.
+- Optionally, protect `v*` tags under *Settings → Rules → Rulesets*.
+- The release workflow only has `contents: write` on its own repository, and every third-party action is pinned to a commit SHA.
+
+### Later: code signing
+
+The installer and `PoeGoat.exe` are not Authenticode-signed yet. That's why Windows SmartScreen shows "Windows protected your PC" until a release has built up reputation.
+
+Signing can be added later without changing the updater. Options:
+- **Azure Trusted Signing**, about US$10/month. GitHub Action: `azure/trusted-signing-action`.
+- An OV/EV code-signing certificate.
+
+To add it, sign `app/dist/PoeGoat/PoeGoat.exe` after PyInstaller, and the setup file after Inno Setup (`SignTool=` in `installer/poegoat.iss`), both in `installer/build_windows.ps1`. The updater could then also check the signature before it runs the installer.
+
+## What the app stores
+
+Everything stays on your PC, in `%LOCALAPPDATA%\PoeGoat`:
+- your PoB code;
+- settings;
+- searches;
+- price history;
+- the WebView2 sign-in profile.
+
+PoeGoat never sees or stores your pathofexile.com password, and never reads cookies. Listing tokens and whisper strings from the trade API are removed before anything is saved.
+
+## Reporting a problem
+
+Please open a GitHub issue. For anything sensitive, use *Security → Report a vulnerability* (private vulnerability reporting) on the repository instead of a public issue.

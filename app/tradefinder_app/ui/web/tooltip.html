@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>PoeGoat price</title>
+<link rel="stylesheet" href="app.css">
+<style>html,body{background:transparent;margin:0;overflow:hidden} body{display:inline-block} .pc-tip{display:inline-block}</style>
+</head><body>
+<div id="tip" class="pc-tip k-none"><div class="t">PoeGoat</div></div>
+<script>
+// Called by the app: render({kind,title,lines,footer}) -> [width,height] so the window can fit the text.
+function render(d){
+  const el=document.getElementById('tip'); el.className='pc-tip k-'+(d.kind||'none'); el.textContent='';
+  const add=(c,t)=>{const x=document.createElement('div');x.className=c;x.textContent=t;el.appendChild(x);};
+  add('t',d.title||''); (d.lines||[]).forEach(l=>add('l',l)); if(d.footer) add('f',d.footer);
+  const r=el.getBoundingClientRect(); return [Math.ceil(r.width)+2,Math.ceil(r.height)+2];
+}
+// Standalone preview: tooltip.html#<url-encoded JSON>
+if(location.hash.length>1){try{render(JSON.parse(decodeURIComponent(location.hash.slice(1))));}catch(e){}}
+</script></body></html>

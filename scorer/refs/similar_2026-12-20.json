@@ -1,0 +1,562 @@
+{
+  "generated": "2026-12-20",
+  "me": {
+    "archetype": "Mercenary / Gemling Legionnaire L85 — Incendiary Shot + Oil Grenade (+Explosive Grenade); fire ignite; weapons: Engraved Crossbow [Crossbow] / swap: Redemption [Crossbow]",
+    "main_skills": [
+      "Incendiary Shot",
+      "Oil Grenade",
+      "Explosive Grenade"
+    ],
+    "supports": [
+      "Brutality II",
+      "Close Combat II",
+      "Elemental Armament II",
+      "Fire Attunement",
+      "Ignite III",
+      "Magnified Area II",
+      "Nova Projectiles",
+      "Ratha's Assault",
+      "Searing Flame III",
+      "Short Fuse II",
+      "Swift Affliction II",
+      "Wildfire"
+    ]
+  },
+  "considered": 3,
+  "kept": 3,
+  "builds": [
+    {
+      "label": "YouTuber L92 Redemption/Infernal swap build",
+      "link": "",
+      "level": 92,
+      "similarity": 0.782,
+      "parts": {
+        "ascendancy": 1.0,
+        "main_skills": 0.5,
+        "supports": 0.71,
+        "weapons": 1.0,
+        "uniques": 1.0
+      },
+      "archetype": "Mercenary / Gemling Legionnaire L92 — Grenade + Incendiary Shot (+Oil Grenade); fire ignite; weapons: Redemption [Crossbow] / swap: Infernal Crossbow [Crossbow]",
+      "source": "refs/youtuber-l92-redemption.xml"
+    },
+    {
+      "label": "Redviles 'Ignite Grenade Gemling' (Mobalytics, L94)",
+      "link": "https://mobalytics.gg/poe-2/builds/redviles-ignite-grenade-gemling",
+      "level": 94,
+      "similarity": 0.732,
+      "parts": {
+        "ascendancy": 1.0,
+        "main_skills": 0.5,
+        "supports": 0.71,
+        "weapons": 1.0,
+        "uniques": 0.5
+      },
+      "archetype": "Mercenary / Gemling Legionnaire L94 — Incendiary Shot + Grenade (+Oil Grenade); fire ignite; weapons: Infernal Crossbow [Crossbow] / swap: Infernal Crossbow [Crossbow]",
+      "source": "refs/redviles-ignite-grenade-mobalytics.xml"
+    },
+    {
+      "label": "poe.ninja L97 'dream' build (HH/Kalandra/Morior)",
+      "link": "",
+      "level": 97,
+      "similarity": 0.63,
+      "parts": {
+        "ascendancy": 1.0,
+        "main_skills": 0.5,
+        "supports": 0.37,
+        "weapons": 1.0,
+        "uniques": 0.0
+      },
+      "archetype": "Mercenary / Gemling Legionnaire L97 — Incendiary Shot + Oil Grenade (+Rapid Shot); fire ignite; weapons: Siege Crossbow [Crossbow]",
+      "source": "refs/poeninja-l97-dream.xml"
+    }
+  ],
+  "stats": {
+    "Life": {
+      "median": 2974.0,
+      "min": 2797.0,
+      "max": 3600.0
+    },
+    "Armour": {
+      "median": 11077.0,
+      "min": 7251.0,
+      "max": 11401.0
+    },
+    "Evasion": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    },
+    "ChaosResist": {
+      "median": 20.0,
+      "min": 20.0,
+      "max": 56.0
+    },
+    "EnergyShield": {
+      "median": 171.0,
+      "min": 159.0,
+      "max": 431.0
+    },
+    "Spirit": {
+      "median": 148.0,
+      "min": 148.0,
+      "max": 230.0
+    },
+    "Str": {
+      "median": 135.0,
+      "min": 126.0,
+      "max": 140.0
+    },
+    "Dex": {
+      "median": 93.0,
+      "min": 93.0,
+      "max": 99.0
+    },
+    "Int": {
+      "median": 120.0,
+      "min": 120.0,
+      "max": 159.0
+    },
+    "PhysicalMaximumHitTaken": {
+      "median": 4000.0,
+      "min": 3847.0,
+      "max": 6668.0
+    },
+    "TotalEHP": {
+      "median": 9754.1745317264,
+      "min": 9564.8567119155,
+      "max": 16984.0
+    }
+  },
+  "slots": {
+    "Weapon 1": {
+      "items_seen": 3,
+      "uniques": {
+        "Redemption": 1
+      },
+      "rare_count": 2,
+      "rare_pattern": {
+        "added_fire": {
+          "median": 135.25,
+          "share": 1.0
+        },
+        "ignite_mag": {
+          "median": 24.0,
+          "share": 0.5
+        },
+        "phys_pct": {
+          "median": 180.0,
+          "share": 1.0
+        },
+        "proj_levels": {
+          "median": 4.0,
+          "share": 0.5
+        }
+      },
+      "examples": [
+        {
+          "build": "YouTuber L92 Redemption/Infernal swap build",
+          "level": 92,
+          "link": "",
+          "item": "Redemption (Trarthan Cannon)",
+          "summary": "+410 % phys dmg"
+        },
+        {
+          "build": "Redviles 'Ignite Grenade Gemling' (Mobalytics, L94)",
+          "level": 94,
+          "link": "https://mobalytics.gg/poe-2/builds/redviles-ignite-grenade-gemling",
+          "item": "rare Infernal Crossbow: +105.5 avg added fire (local), +20 % ailment duration, +3 attack skill levels, +144 % phys dmg",
+          "summary": "+105.5 avg added fire (local), +20 % ailment duration, +3 attack skill levels, +144 % phys dmg"
+        },
+        {
+          "build": "poe.ninja L97 'dream' build (HH/Kalandra/Morior)",
+          "level": 97,
+          "link": "",
+          "item": "rare Siege Crossbow: +4 proj skill levels, +165 avg added fire (local), +65 avg added phys (local), +24 % ignite magnitude, +216 % phys dmg",
+          "summary": "+4 proj skill levels, +165 avg added fire (local), +65 avg added phys (local), +24 % ignite magnitude, +216 % phys dmg"
+        }
+      ]
+    },
+    "Weapon 1 Swap": {
+      "items_seen": 2,
+      "uniques": {},
+      "rare_count": 2,
+      "rare_pattern": {
+        "added_fire": {
+          "median": 105.5,
+          "share": 1.0
+        },
+        "ignite_mag": {
+          "median": 40.0,
+          "share": 0.5
+        },
+        "phys_pct": {
+          "median": 126.0,
+          "share": 1.0
+        }
+      },
+      "examples": [
+        {
+          "build": "YouTuber L92 Redemption/Infernal swap build",
+          "level": 92,
+          "link": "",
+          "item": "rare Infernal Crossbow: +105.5 avg added fire (local), +20 % ailment duration, +4 attack skill levels, +40 % ignite magnitude, +108 % phys dmg",
+          "summary": "+105.5 avg added fire (local), +20 % ailment duration, +4 attack skill levels, +40 % ignite magnitude, +108 % phys dmg"
+        },
+        {
+          "build": "Redviles 'Ignite Grenade Gemling' (Mobalytics, L94)",
+          "level": 94,
+          "link": "https://mobalytics.gg/poe-2/builds/redviles-ignite-grenade-gemling",
+          "item": "rare Infernal Crossbow: +105.5 avg added fire (local), +20 % ailment duration, +3 attack skill levels, +144 % phys dmg",
+          "summary": "+105.5 avg added fire (local), +20 % ailment duration, +3 attack skill levels, +144 % phys dmg"
+        }
+      ]
+    },
+    "Helmet": {
+      "items_seen": 3,
+      "uniques": {
+        "Alpha's Howl": 1
+      },
+      "rare_count": 2,
+      "rare_pattern": {
+        "_res_types": {
+          "median": 2.0,
+          "share": 1.0
+        },
+        "defence": {
+          "median": 428.0,
+          "share": 1.0
+        },
+        "ele_res": {
+          "median": 80.5,
+          "share": 1.0
+        },
+        "life": {
+          "median": 213.0,
+          "share": 1.0
+        }
+      },
+      "examples": [
+        {
+          "build": "YouTuber L92 Redemption/Infernal swap build",
+          "level": 92,
+          "link": "",
+          "item": "rare Paragon Greathelm: +213 life, +40% fire res, +43% lightning res, +20 mana, 428AR/0EV",
+          "summary": "+213 life, +40% fire res, +43% lightning res, +20 mana, 428AR/0EV"
+        },
+        {
+          "build": "Redviles 'Ignite Grenade Gemling' (Mobalytics, L94)",
+          "level": 94,
+          "link": "https://mobalytics.gg/poe-2/builds/redviles-ignite-grenade-gemling",
+          "item": "rare Paragon Greathelm: +213 life, +39% fire res, +39% lightning res, +20 mana, 428AR/0EV",
+          "summary": "+213 life, +39% fire res, +39% lightning res, +20 mana, 428AR/0EV"
+        },
+        {
+          "build": "poe.ninja L97 'dream' build (HH/Kalandra/Morior)",
+          "level": 97,
+          "link": "",
+          "item": "Alpha's Howl (Plumed Cap)",
+          "summary": "+95 life, +66% cold res, +60 spirit, +95 % inc evasion, +20 mana, 0AR/653EV"
+        }
+      ]
+    },
+    "Body Armour": {
+      "items_seen": 3,
+      "uniques": {
+        "Morior Invictus": 1
+      },
+      "rare_count": 2,
+      "rare_pattern": {
+        "_res_types": {
+          "median": 1.0,
+          "share": 1.0
+        },
+        "defence": {
+          "median": 1779.0,
+          "share": 1.0
+        },
+        "ele_res": {
+          "median": 43.0,
+          "share": 1.0
+        },
+        "life": {
+          "median": 115.0,
+          "share": 1.0
+        },
+        "spirit": {
+          "median": 48.0,
+          "share": 1.0
+        }
+      },
+      "examples": [
+        {
+          "build": "YouTuber L92 Redemption/Infernal swap build",
+          "level": 92,
+          "link": "",
+          "item": "rare Death Mail: +40 life, +43% cold res, +48 spirit, +110 armour, +83 % inc armour (local/global) ...",
+          "summary": "+40 life, +43% cold res, +48 spirit, +110 armour, +83 % inc armour (local/global), +102 evasion, +83 % inc evasion, +1 % life regen/s ..."
+        },
+        {
+          "build": "Redviles 'Ignite Grenade Gemling' (Mobalytics, L94)",
+          "level": 94,
+          "link": "https://mobalytics.gg/poe-2/builds/redviles-ignite-grenade-gemling",
+          "item": "rare Death Mail: +190 life, +43% cold res, +48 spirit, +110 armour, +83 % inc armour (local/global) ...",
+          "summary": "+190 life, +43% cold res, +48 spirit, +110 armour, +83 % inc armour (local/global), +102 evasion, +83 % inc evasion, +40 mana ..."
+        },
+        {
+          "build": "poe.ninja L97 'dream' build (HH/Kalandra/Morior)",
+          "level": 97,
+          "link": "",
+          "item": "Morior Invictus (Grand Regalia)",
+          "summary": "+335 % inc armour (local/global), +5 % max life, +1.5 % life regen/s, +12 % rarity, 950AR/861EV"
+        }
+      ]
+    },
+    "Gloves": {
+      "items_seen": 3,
+      "uniques": {},
+      "rare_count": 3,
+      "rare_pattern": {
+        "_res_types": {
+          "median": 2.0,
+          "share": 0.67
+        },
+        "defence": {
+          "median": 215.0,
+          "share": 1.0
+        },
+        "ele_res": {
+          "median": 80.0,
+          "share": 0.67
+        },
+        "ignite_mag": {
+          "median": 44.0,
+          "share": 0.67
+        },
+        "life": {
+          "median": 128.0,
+          "share": 1.0
+        }
+      },
+      "examples": [
+        {
+          "build": "YouTuber L92 Redemption/Infernal swap build",
+          "level": 92,
+          "link": "",
+          "item": "rare Vaal Mitts: +120 life, +40% cold res, +40% lightning res, +15 % ailment duration, +20 % ignite magnitude ...",
+          "summary": "+120 life, +40% cold res, +40% lightning res, +15 % ailment duration, +20 % ignite magnitude, 215AR/0EV"
+        },
+        {
+          "build": "Redviles 'Ignite Grenade Gemling' (Mobalytics, L94)",
+          "level": 94,
+          "link": "https://mobalytics.gg/poe-2/builds/redviles-ignite-grenade-gemling",
+          "item": "rare Vaal Mitts: +215 life, +40% cold res, +40% lightning res, +20 mana, 215AR/0EV",
+          "summary": "+215 life, +40% cold res, +40% lightning res, +20 mana, 215AR/0EV"
+        },
+        {
+          "build": "poe.ninja L97 'dream' build (HH/Kalandra/Morior)",
+          "level": 97,
+          "link": "",
+          "item": "rare Massive Mitts: +128 life, +30 Dex, +15 % ailment duration, +68 % ignite magnitude, 224AR/0EV",
+          "summary": "+128 life, +30 Dex, +15 % ailment duration, +68 % ignite magnitude, 224AR/0EV"
+        }
+      ]
+    },
+    "Boots": {
+      "items_seen": 3,
+      "uniques": {
+        "Decree of Flight": 2
+      },
+      "rare_count": 1,
+      "rare_pattern": {
+        "_res_types": {
+          "median": 2,
+          "share": 1.0
+        },
+        "chaos_res": {
+          "median": 16.0,
+          "share": 1.0
+        },
+        "defence": {
+          "median": 580.0,
+          "share": 1.0
+        },
+        "ele_res": {
+          "median": 57.0,
+          "share": 1.0
+        },
+        "life": {
+          "median": 134.0,
+          "share": 1.0
+        },
+        "move_speed": {
+          "median": 45.0,
+          "share": 1.0
+        }
+      },
+      "examples": [
+        {
+          "build": "YouTuber L92 Redemption/Infernal swap build",
+          "level": 92,
+          "link": "",
+          "item": "Decree of Flight (Ancient Leggings)",
+          "summary": "+175 % inc armour (local/global), +30 % move speed, 442AR/0EV"
+        },
+        {
+          "build": "Redviles 'Ignite Grenade Gemling' (Mobalytics, L94)",
+          "level": 94,
+          "link": "https://mobalytics.gg/poe-2/builds/redviles-ignite-grenade-gemling",
+          "item": "Decree of Flight (Ancient Leggings)",
+          "summary": "+175 % inc armour (local/global), +30 % move speed, 442AR/0EV"
+        },
+        {
+          "build": "poe.ninja L97 'dream' build (HH/Kalandra/Morior)",
+          "level": 97,
+          "link": "",
+          "item": "rare Bulwark Greaves: +134 life, +16% fire res, +41% lightning res, +16% chaos res, +98 % inc armour (local/global) ...",
+          "summary": "+134 life, +16% fire res, +41% lightning res, +16% chaos res, +98 % inc armour (local/global), +10 % cooldown recovery, +45 % move speed, +16 % rarity ..."
+        }
+      ]
+    },
+    "Amulet": {
+      "items_seen": 3,
+      "uniques": {
+        "Defiance of Destiny": 1
+      },
+      "rare_count": 2,
+      "rare_pattern": {
+        "attributes": {
+          "median": 42.0,
+          "share": 1.0
+        },
+        "life": {
+          "median": 70.0,
+          "share": 1.0
+        },
+        "proj_levels": {
+          "median": 2.0,
+          "share": 1.0
+        }
+      },
+      "examples": [
+        {
+          "build": "YouTuber L92 Redemption/Infernal swap build",
+          "level": 92,
+          "link": "",
+          "item": "rare Stellar Amulet: +70 life, +14 Str, +14 Dex, +14 Int, +2 proj skill levels",
+          "summary": "+70 life, +14 Str, +14 Dex, +14 Int, +2 proj skill levels"
+        },
+        {
+          "build": "Redviles 'Ignite Grenade Gemling' (Mobalytics, L94)",
+          "level": 94,
+          "link": "https://mobalytics.gg/poe-2/builds/redviles-ignite-grenade-gemling",
+          "item": "rare Stellar Amulet: +70 life, +14 Str, +14 Dex, +14 Int, +2 proj skill levels",
+          "summary": "+70 life, +14 Str, +14 Dex, +14 Int, +2 proj skill levels"
+        },
+        {
+          "build": "poe.ninja L97 'dream' build (HH/Kalandra/Morior)",
+          "level": 97,
+          "link": "",
+          "item": "Defiance of Destiny (Jade Amulet)",
+          "summary": "+10 Str, +15 Dex, +15 Int, +12 % max life, +32 % mana regen"
+        }
+      ]
+    },
+    "Ring": {
+      "items_seen": 6,
+      "uniques": {
+        "Kalandra's Touch": 1
+      },
+      "rare_count": 5,
+      "rare_pattern": {
+        "_res_types": {
+          "median": 3,
+          "share": 1.0
+        },
+        "chaos_res": {
+          "median": 10.0,
+          "share": 1.0
+        },
+        "ele_res": {
+          "median": 48.0,
+          "share": 1.0
+        },
+        "life": {
+          "median": 99.0,
+          "share": 1.0
+        }
+      },
+      "examples": [
+        {
+          "build": "YouTuber L92 Redemption/Infernal swap build",
+          "level": 92,
+          "link": "",
+          "item": "rare Amethyst Ring: +99 life, +16% fire res, +16% cold res, +16% lightning res, +10% chaos res",
+          "summary": "+99 life, +16% fire res, +16% cold res, +16% lightning res, +10% chaos res"
+        },
+        {
+          "build": "Redviles 'Ignite Grenade Gemling' (Mobalytics, L94)",
+          "level": 94,
+          "link": "https://mobalytics.gg/poe-2/builds/redviles-ignite-grenade-gemling",
+          "item": "rare Amethyst Ring: +99 life, +16% fire res, +16% cold res, +16% lightning res, +10% chaos res",
+          "summary": "+99 life, +16% fire res, +16% cold res, +16% lightning res, +10% chaos res"
+        },
+        {
+          "build": "poe.ninja L97 'dream' build (HH/Kalandra/Morior)",
+          "level": 97,
+          "link": "",
+          "item": "rare Gold Ring: +136 life, +39% fire res, +19% cold res, +19% lightning res, +20% chaos res ...",
+          "summary": "+136 life, +39% fire res, +19% cold res, +19% lightning res, +20% chaos res, +36 % fire dmg, +51 % rarity"
+        }
+      ]
+    },
+    "Belt": {
+      "items_seen": 3,
+      "uniques": {
+        "Headhunter": 1
+      },
+      "rare_count": 2,
+      "rare_pattern": {
+        "_res_types": {
+          "median": 1.0,
+          "share": 1.0
+        },
+        "attributes": {
+          "median": 32.0,
+          "share": 1.0
+        },
+        "ele_res": {
+          "median": 43.0,
+          "share": 1.0
+        },
+        "life": {
+          "median": 102.0,
+          "share": 1.0
+        }
+      },
+      "examples": [
+        {
+          "build": "YouTuber L92 Redemption/Infernal swap build",
+          "level": 92,
+          "link": "",
+          "item": "rare Rawhide Belt: +102 life, +43% fire res, +32 Str, +35 % flask life",
+          "summary": "+102 life, +43% fire res, +32 Str, +35 % flask life"
+        },
+        {
+          "build": "Redviles 'Ignite Grenade Gemling' (Mobalytics, L94)",
+          "level": 94,
+          "link": "https://mobalytics.gg/poe-2/builds/redviles-ignite-grenade-gemling",
+          "item": "rare Rawhide Belt: +102 life, +43% fire res, +32 Str, +35 % flask life",
+          "summary": "+102 life, +43% fire res, +32 Str, +35 % flask life"
+        },
+        {
+          "build": "poe.ninja L97 'dream' build (HH/Kalandra/Morior)",
+          "level": 97,
+          "link": "",
+          "item": "Headhunter (Heavy Belt)",
+          "summary": "+60 life, +19 Str, +17 Dex, +29 % stun threshold"
+        }
+      ]
+    }
+  }
+}

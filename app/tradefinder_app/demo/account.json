@@ -1,0 +1,347 @@
+{
+ "characters": [
+  {
+   "name": "GemlingGrenadier",
+   "level": 85,
+   "class": "Gemling Legionnaire",
+   "league": "Conquerors of Wraeclast",
+   "current": true
+  },
+  {
+   "name": "SparkyBoi",
+   "level": 41,
+   "class": "Stormweaver",
+   "league": "Conquerors of Wraeclast"
+  }
+ ],
+ "items": {
+  "character": {
+   "name": "GemlingGrenadier",
+   "level": 85,
+   "class": "Gemling Legionnaire"
+  },
+  "items": [
+   {
+    "inventoryId": "Weapon",
+    "name": "Gloom Core",
+    "typeLine": "Engraved Crossbow",
+    "baseType": "Engraved Crossbow",
+    "rarity": "Rare",
+    "frameType": 2,
+    "explicitMods": [
+     "Unique ID: 54efa4d4cf00a89854b47ab82f038ba3810073cf65015ec8ffe8ff1ec23e0a20",
+     "Item Level: 82",
+     "Quality: 15",
+     "Sockets: S S",
+     "Rune: Greater Iron Rune",
+     "Rune: Greater Desert Rune",
+     "Implicits: 5",
+     "18% increased Physical Damage",
+     "Adds 13 to 16 Fire Damage",
+     "30% increased Ignite Magnitude",
+     "20% increased effect of Fully Broken Armour",
+     "Loads an additional bolt",
+     "51% increased Physical Damage",
+     "Adds 101 to 166 Fire Damage",
+     "+115 to Accuracy Rating",
+     "106% increased Elemental Damage with Attacks",
+     "+4 to Level of all Projectile Skills"
+    ],
+    "properties": []
+   },
+   {
+    "inventoryId": "Weapon2",
+    "name": "Redemption",
+    "typeLine": "Trarthan Cannon",
+    "baseType": "Trarthan Cannon",
+    "rarity": "Unique",
+    "frameType": 3,
+    "explicitMods": [
+     "Unique ID: 3b3ae1d2cb0dcaf389e30b1410affbdf539bc9e286fca9ddec313821e4ced214",
+     "Item Level: 79",
+     "Quality: 7",
+     "Sockets: S S",
+     "Rune: Greater Iron Rune",
+     "Rune: Greater Iron Rune",
+     "Implicits: 4",
+     "36% increased Physical Damage",
+     "40% increased effect of Fully Broken Armour",
+     "35% increased Cooldown Recovery Rate for Grenade Skills",
+     "Cannot load or fire Ammunition",
+     "355% increased Physical Damage",
+     "Hits with this Weapon have no Critical Damage Bonus",
+     "31% reduced Cooldown Recovery Rate",
+     "Gain 1 Explosive Rhythm every 1 time you use a Grenade Skill",
+     "Remove all Explosive Rhythm on reaching 10 to gain Explosive Fervour for 10 Seconds"
+    ],
+    "properties": []
+   },
+   {
+    "inventoryId": "Helm",
+    "name": "Blood Visage",
+    "typeLine": "Cryptic Helm",
+    "baseType": "Cryptic Helm",
+    "rarity": "Rare",
+    "frameType": 2,
+    "explicitMods": [
+     "Unique ID: de7fd23acdcaab95ee97e13a0f4e665a3fe00bdc5ed4f002b8c1a1a5ae98348d",
+     "Item Level: 78",
+     "Quality: 0",
+     "Sockets: S",
+     "Rune: Greater Storm Rune",
+     "Implicits: 3",
+     "+20 to maximum Life",
+     "+20 to maximum Mana",
+     "+18% to Lightning Resistance",
+     "+82 to maximum Life",
+     "+26% to Fire Resistance",
+     "+30% to Cold Resistance",
+     "+40% of Armour also applies to Elemental Damage"
+    ],
+    "properties": [
+     {
+      "name": "Armour",
+      "values": [
+       [
+        "188",
+        0
+       ]
+      ]
+     },
+     {
+      "name": "Evasion Rating",
+      "values": [
+       [
+        "171",
+        0
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "inventoryId": "BodyArmour",
+    "name": "Armageddon Coat",
+    "typeLine": "Dastard Armour",
+    "baseType": "Dastard Armour",
+    "rarity": "Rare",
+    "frameType": 2,
+    "explicitMods": [
+     "Unique ID: 821d42c4b75c6b79b98524271087dd75dfe74cfdeb6590c4c18c1bf9fb450850",
+     "Item Level: 79",
+     "Quality: 0",
+     "Sockets: S S",
+     "Rune: Greater Storm Rune",
+     "Rune: Greater Rebirth Rune",
+     "Implicits: 5",
+     "+40 to maximum Life",
+     "+40 to maximum Mana",
+     "+18% to Lightning Resistance",
+     "Regenerate 0.45% of maximum Life per second",
+     "+65 to maximum Life",
+     "+50 to Armour",
+     "+48 to Evasion Rating",
+     "40% increased Armour and Evasion",
+     "+65 to maximum Life",
+     "+54 to Spirit",
+     "35% reduced Attribute Requirements",
+     "+27% to Fire Resistance",
+     "+302 to Stun Threshold"
+    ],
+    "properties": [
+     {
+      "name": "Armour",
+      "values": [
+       [
+        "494",
+        0
+       ]
+      ]
+     },
+     {
+      "name": "Evasion Rating",
+      "values": [
+       [
+        "454",
+        0
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "inventoryId": "Gloves",
+    "name": "Woe Grasp",
+    "typeLine": "Blacksteel Gauntlets",
+    "baseType": "Blacksteel Gauntlets",
+    "rarity": "Rare",
+    "frameType": 2,
+    "explicitMods": [
+     "Unique ID: de2246968e100f45cebce447a2c233b131c76fe0433783b0288819a187958495",
+     "Item Level: 81",
+     "Quality: 0",
+     "Sockets: S",
+     "Rune: Greater Storm Rune",
+     "Implicits: 3",
+     "+20 to maximum Life",
+     "+20 to maximum Mana",
+     "+18% to Lightning Resistance",
+     "81% increased Armour and Evasion",
+     "+199 to Accuracy Rating",
+     "+111 to maximum Life",
+     "+40% to Fire Resistance",
+     "+38% to Cold Resistance",
+     "Gain 28 Mana per enemy killed"
+    ],
+    "properties": [
+     {
+      "name": "Armour",
+      "values": [
+       [
+        "186",
+        0
+       ]
+      ]
+     },
+     {
+      "name": "Evasion Rating",
+      "values": [
+       [
+        "170",
+        0
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "inventoryId": "Boots",
+    "name": "Decree of Flight",
+    "typeLine": "Ancient Leggings",
+    "baseType": "Ancient Leggings",
+    "rarity": "Unique",
+    "frameType": 3,
+    "explicitMods": [
+     "Unique ID: 9b1238112a5fa64cff53f95115be010cd42b81ce56ffb40342b000a88ee4205e",
+     "Item Level: 81",
+     "Quality: 0",
+     "Sockets: S",
+     "Rune: Greater Glacial Rune",
+     "Implicits: 3",
+     "+20 to maximum Life",
+     "+20 to maximum Mana",
+     "+18% to Cold Resistance",
+     "30% increased Movement Speed",
+     "199% increased Armour and Energy Shield",
+     "20% faster Dodge Roll",
+     "Gain Guard equal to 15% of missing Energy Shield for 4 seconds when you Dodge Roll",
+     "Maximum amount of Guard is based on maximum Energy Shield instead",
+     "Divine Flight"
+    ],
+    "properties": [
+     {
+      "name": "Armour",
+      "values": [
+       [
+        "401",
+        0
+       ]
+      ]
+     },
+     {
+      "name": "Energy Shield",
+      "values": [
+       [
+        "111",
+        0
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "inventoryId": "Amulet",
+    "name": "Spirit Idol",
+    "typeLine": "Jade Amulet",
+    "baseType": "Jade Amulet",
+    "rarity": "Rare",
+    "frameType": 2,
+    "explicitMods": [
+     "Unique ID: 5152f3c549cc4827c1826fd3951898353618a6a0158df90ade34d61818036bb7",
+     "Item Level: 56",
+     "Implicits: 1",
+     "+14 to Dexterity",
+     "+136 to maximum Life",
+     "+2 to Level of all Projectile Skills",
+     "27% increased Critical Damage Bonus",
+     "+23% to Fire Resistance"
+    ],
+    "properties": []
+   },
+   {
+    "inventoryId": "Ring",
+    "name": "Rune Whorl",
+    "typeLine": "Topaz Ring",
+    "baseType": "Topaz Ring",
+    "rarity": "Rare",
+    "frameType": 2,
+    "explicitMods": [
+     "Unique ID: 87a3e7f174ada7e0be718f8ee775515b0c2f91d2c998189ece1e2441d08f9cbb",
+     "Item Level: 72",
+     "Implicits: 1",
+     "+22% to Lightning Resistance",
+     "+25 to Evasion Rating",
+     "+136 to maximum Life",
+     "+17 to maximum Mana",
+     "+25% to Cold Resistance",
+     "17% increased Mana Regeneration Rate",
+     "+7% to all Elemental Resistances",
+     "Corrupted"
+    ],
+    "properties": []
+   },
+   {
+    "inventoryId": "Ring2",
+    "name": "Cataclysm Grasp",
+    "typeLine": "Lazuli Ring",
+    "baseType": "Lazuli Ring",
+    "rarity": "Rare",
+    "frameType": 2,
+    "explicitMods": [
+     "Unique ID: ed100d5c83769cf2ed1e025a96a427f8b437aabdc41562f4d323d548148b7e2a",
+     "Item Level: 80",
+     "Implicits: 1",
+     "+24 to maximum Mana",
+     "+316 to Accuracy Rating",
+     "+123 to maximum Life",
+     "+11 to maximum Mana",
+     "+22% to Cold Resistance",
+     "+21% to Lightning Resistance",
+     "+19% to Chaos Resistance"
+    ],
+    "properties": []
+   },
+   {
+    "inventoryId": "Belt",
+    "name": "Invasion Locket",
+    "typeLine": "Rawhide Belt",
+    "baseType": "Rawhide Belt",
+    "rarity": "Rare",
+    "frameType": 2,
+    "explicitMods": [
+     "Charm Slots: 1",
+     "Unique ID: ee3c48a1a2672d690ce8b916c8cd887202f7a6af0e4ba00d46db4cbb6b5469a6",
+     "Item Level: 80",
+     "Implicits: 2",
+     "Has 1 Charm Slot",
+     "34% increased Life Recovery from Flasks",
+     "+123 to maximum Life",
+     "+20% to Fire Resistance",
+     "+31% to Lightning Resistance",
+     "7 to 7 Physical Thorns damage"
+    ],
+    "properties": []
+   }
+  ]
+ }
+}
