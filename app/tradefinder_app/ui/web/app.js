@@ -473,6 +473,31 @@ async function copy(text, msg){
   toast(ok ? msg : 'Copy failed', ok ? '' : text, ok ? 'ok' : 'error', 2500);
 }
 
+/* ---------------------------------------------------------------- clipboard PoB code */
+// Asks Python whether the clipboard holds a NEW PoB code (decoded at most once per copy). Only while
+// PoeGoat is the focused window; never applies anything by itself.
+let clipBusy = false, clipOffer = null;
+async function checkClipboard(){
+  if (clipBusy || !S.state || S.state.settings.clipboard_watch === false || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+  clipBusy = true;
+  try {
+    const r = await backend.call('clipboard_pob');
+    const bar = $('#clip-banner');
+    if (r.found) { clipOffer = r; const sm = r.summary || {};
+      $('#clip-what').textContent = `(${[sm.ascendancy && sm.ascendancy !== '?' ? sm.ascendancy : sm.class_name, sm.level ? 'level ' + sm.level : ''].filter(Boolean).join(', ')})`; bar.hidden = false; }
+    else if (!r.found && clipOffer) { clipOffer = null; bar.hidden = true; }
+  } catch (_) {} finally { clipBusy = false; }
+}
+$('#btn-clip-apply').onclick = async () => {
+  if (!clipOffer) return; const b = $('#btn-clip-apply'); b.disabled = true;
+  try { const r = await backend.call('clipboard_pob_apply', {hash: clipOffer.hash}); S.character = r.overview; await loadState();
+    $('#clip-banner').hidden = true; clipOffer = null; toast('Build updated', 'From the PoB code on your clipboard', 'ok', 3500); if (S.page === 'character') renderCharacter(); }
+  catch (e) { toast('Could not update the build', e.message, 'error'); } finally { b.disabled = false; }
+};
+$('#btn-clip-dismiss').onclick = async () => { if (clipOffer) { try { await backend.call('clipboard_pob_dismiss', {hash: clipOffer.hash}); } catch (_) {} } clipOffer = null; $('#clip-banner').hidden = true; };
+window.addEventListener('focus', () => setTimeout(checkClipboard, 150));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(checkClipboard, 150); });
+
 /* ---------------------------------------------------------------- boot */
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') $$('.modal-backdrop').forEach(m => { if (!m.hidden) closeModal(m); });
@@ -493,4 +518,5 @@ $('#btn-refs-add').onclick = async () => { try { const r = await backend.call('a
   setInterval(async () => { try { setSignin(await backend.call('signin_status')); } catch (_) {} }, 3000);   // cached in Python: cheap
   setInterval(setSyncMeta, 30000);
   if (!S.state.demo) setTimeout(() => checkUpdates(false), 3000);
+  setInterval(checkClipboard, 4000); setTimeout(checkClipboard, 1000);
 })();

@@ -93,6 +93,20 @@ class Api:
     def _m_remove_reference(self, name: str) -> Dict[str, Any]:
         return self._ctx.trade.remove_reference(name)
 
+    # ------------------------------------------------------------------ clipboard PoB code
+    def _m_clipboard_pob(self) -> Dict[str, Any]:
+        sh = self._ctx.shell
+        if not sh or not hasattr(sh, "read_clipboard"):
+            return {"found": False}
+        return self._ctx.trade.check_clipboard_pob(sh.read_clipboard())
+
+    def _m_clipboard_pob_apply(self, hash: str) -> Dict[str, Any]:
+        return self._ctx.trade.apply_clipboard_pob(self._ctx.shell.read_clipboard(), hash)
+
+    def _m_clipboard_pob_dismiss(self, hash: str) -> bool:
+        self._ctx.trade.dismiss_clipboard_pob(hash)
+        return True
+
     # ------------------------------------------------------------------ trade finder
     def _m_parse_request(self, text: str, base: Dict[str, Any] = None) -> Dict[str, Any]:
         req, notes = parse_request_text(text, SearchRequest.from_dict(base) if base else None)

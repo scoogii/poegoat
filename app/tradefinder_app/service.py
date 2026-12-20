@@ -31,6 +31,11 @@ _MARKUP = re.compile(r"\[([^\]|]+)\|([^\]]+)\]")
 _MARKUP1 = re.compile(r"\[([^\]|]+)\]")
 
 
+def _sha(text: str) -> str:
+    import hashlib
+    return hashlib.sha1(text.strip().replace("\r\n", "\n").encode("utf-8")).hexdigest()
+
+
 def clean_mod(line: str) -> str:
     return _MARKUP1.sub(r"\1", _MARKUP.sub(r"\2", str(line)))
 
@@ -324,6 +329,63 @@ class TradeFinderService:
         self.scorer.remove_reference(name)
         self._profile = None
         return self.character_overview()
+
+    # ---------------------------------------------------------------- clipboard PoB detection
+    # zlib header 0x78 0x01/5E/9C/DA -> base64 "eA"/"eF"/"eJ"/"eN" (PoB writes "eN", best compression)
+    _POB_CODE_RX = re.compile(r"^e[AFJN][A-Za-z0-9_\-+/=]{100,}$")
+
+    def check_clipboard_pob(self, clip: Dict[str, Any]) -> Dict[str, Any]:
+        """{seq, text} from the shell -> is there a NEW PoB code on the clipboard? Never applies it.
+
+        Decoding happens at most once per clipboard change (seq), so the page can ask often."""
+        if not self.settings().get("clipboard_watch", True):
+            return {"found": False, "disabled": True}
+        seq = clip.get("seq")
+        cache = getattr(self, "_clip_cache", None)
+        if cache and cache[0] == seq and seq:
+            res = cache[1]
+        else:
+            res = self._inspect_pob_text(clip.get("text") or "")
+            self._clip_cache = (seq, res)
+        if not res.get("found"):
+            return {"found": False}
+        if res["hash"] in getattr(self, "_clip_dismissed", set()) or res["hash"] == self._active_build_hash():
+            return {"found": False, "same": True}
+        return res
+
+    def _inspect_pob_text(self, text: str) -> Dict[str, Any]:
+        t = re.sub(r"\s+", "", text or "")
+        if len(t) > 2_000_000 or not self._POB_CODE_RX.match(t):
+            return {"found": False}
+        try:
+            xml = pob.decode(t)
+        except pob.PobError:
+            return {"found": False}
+        summ = pob.summarise(xml).to_dict()
+        return {"found": True, "hash": _sha(xml), "summary": summ}
+
+    def _active_build_hash(self) -> Optional[str]:
+        b = self.storage.active_build()
+        if not b:
+            return None
+        if getattr(self, "_active_hash", (None, None))[0] != b["id"]:
+            try:
+                self._active_hash = (b["id"], _sha(pob.decode(b["code"])))
+            except pob.PobError:
+                self._active_hash = (b["id"], None)
+        return self._active_hash[1]
+
+    def apply_clipboard_pob(self, clip: Dict[str, Any], expected_hash: str) -> Dict[str, Any]:
+        """The user clicked 'Update build': re-read the clipboard and use it only if it is the code we offered."""
+        res = self._inspect_pob_text(clip.get("text") or "")
+        if not res.get("found") or res["hash"] != expected_hash:
+            raise pob.PobError("The clipboard changed. Copy the PoB code again.")
+        return self.sync_character("pob", re.sub(r"\s+", "", clip["text"]))
+
+    def dismiss_clipboard_pob(self, h: str) -> None:
+        if not hasattr(self, "_clip_dismissed"):
+            self._clip_dismissed = set()
+        self._clip_dismissed.add(h)
 
     # ---------------------------------------------------------------- query / links
     def preview(self, request: Dict[str, Any]) -> Dict[str, Any]:
