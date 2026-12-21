@@ -230,3 +230,42 @@ class WebviewAbortTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KeepCapsTests(unittest.TestCase):
+    """v0.4.0: ring, life 80, lightning 20, chaos 15, 2 ex -> every result failed 'cold res would be 58%'."""
+    USER = {"slot": "ring", "stats": [{"key": "life", "min": 80}, {"key": "lightning_res", "min": 20},
+                                      {"key": "chaos_res", "min": 15}], "max_price": 2}
+
+    def test_keep_caps_adds_the_missing_res(self):
+        svc, c = mk(TradeSite(many(12)))
+        r = svc.run_search({**self.USER, "keep_caps": True})
+        self.assertEqual([a["label"] for a in r["caps_added"]], ["Cold res ≥ 17", "Lightning res ≥ 21"])
+        ids = {f["id"]: f["value"]["min"] for g in r["query"]["query"]["stats"] for f in g["filters"]}
+        self.assertEqual(ids["pseudo.pseudo_total_cold_resistance"], 17)
+        self.assertEqual(ids["pseudo.pseudo_total_lightning_resistance"], 21)     # raised from 20
+        self.assertIn("keeps cold at 75%", r["caps_added"][0]["why"])
+        off = svc.run_search(self.USER)
+        self.assertEqual(off["caps_added"], [])
+
+    def test_target_slot_decides_which_caps(self):
+        svc, c = mk(TradeSite(many(12)))
+        r = svc.run_search({"slot": "ring", "target_slot": "Ring 1", "stats": [], "keep_caps": True})
+        self.assertEqual({a["key"]: a["min"] for a in r["caps_added"]}, {"cold_res": 27, "lightning_res": 29})
+
+    def test_all_failing_results_offer_a_one_click_fix(self):
+        viper = [l for l in listings() if l["item"]["name"] == "Viper Coil"]
+        svc, c = mk(TradeSite(viper))
+        r = svc.run_search({**self.USER, "max_price": None})
+        self.assertTrue(r["rows"] and all(x["fails"] for x in r["rows"]))
+        fix = r["cap_fix"]
+        self.assertIn("None of these keep your res capped. Add", fix["text"])
+        self.assertTrue(any(s["key"] == "cold_res" for s in fix["stats"]))
+        self.assertTrue(r["rows"][0]["replaces"].startswith("Ring "))
+
+    def test_budget_currency_default_is_exalted_equivalent(self):
+        from tradefinder_app.trade.query import SearchRequest, build_query
+        q = build_query(SearchRequest.from_dict({"slot": "ring", "max_price": 2, "currency": ""}))
+        self.assertEqual(q["query"]["filters"]["trade_filters"]["filters"]["price"], {"max": 2})   # no option
+        q = build_query(SearchRequest.from_dict({"slot": "ring", "max_price": 2, "currency": "exalted"}))
+        self.assertEqual(q["query"]["filters"]["trade_filters"]["filters"]["price"]["option"], "exalted")

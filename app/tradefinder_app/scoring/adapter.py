@@ -463,6 +463,22 @@ def _slot_picker(self, profile: Any, trade_stat_keys) -> List[Dict[str, Any]]:
     return out
 
 
+def _res_needs(self, profile: Any, slot: str) -> Dict[str, Dict[str, Any]]:
+    """{trade stat key: {min, why}} of the resistances a replacement for `slot` must carry to keep every cap."""
+    if self.mode != "internal" or not profile or not hasattr(self.mod, "slot_needs_detail"):
+        return {}
+    if slot not in self.mod.GEAR_SLOTS:
+        return {}
+    _l, _q, pre = self.mod.slot_needs_detail(profile["p"], slot, profile.get("bench"))
+    out = {}
+    for x in pre:
+        k = _STAT_TO_TRADE.get(x["stat"], x["stat"])
+        if x["group"] == "and" and k in ("fire_res", "cold_res", "lightning_res"):
+            out[k] = {"min": x["min"], "why": x["why"]}
+    return out
+
+
+ScorerAdapter.res_needs = _res_needs
 ScorerAdapter.slot_picker = _slot_picker
 ScorerAdapter.simulate_plan = _simulate_plan
 ScorerAdapter.with_spirit_bonus = _with_spirit_bonus

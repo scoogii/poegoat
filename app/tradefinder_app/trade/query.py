@@ -49,6 +49,7 @@ class SearchRequest:
     min_item_level: Optional[int] = None
     max_req_level: Optional[int] = None     # don't show gear you can't wear yet
     target_slot: Optional[str] = None       # scorer slot to compare with, e.g. "Ring 2" (not sent to the site)
+    keep_caps: bool = False                 # add the res minimums that keep your caps (service expands it)
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "SearchRequest":

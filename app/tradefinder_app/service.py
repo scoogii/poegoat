@@ -25,7 +25,7 @@ from .trade.cache import SearchCache
 from .trade.cancel import Cancelled, CancelToken
 from .trade.client import (DEFAULT_MAX_RESULTS, FETCH_BATCH, FIRST_PAGE, HARD_MAX_RESULTS, SearchResult,
                            TradeApiError, TradeClient)
-from .trade.query import QueryError, SearchRequest, build_query, estimate_complexity, query_hash
+from .trade.query import QueryError, SearchRequest, StatWant, build_query, estimate_complexity, query_hash
 from .trade.ratelimit import RateLimitHalted
 from .trade.scheduler import TradeScheduler
 from .trade.stats import SLOTS, STATS, resolve_stat
@@ -200,6 +200,7 @@ class SearchSession:
     results: List[Dict[str, Any]] = field(default_factory=list)
     search_cached: bool = False
     requests: int = 0                   # trade requests this session actually made
+    caps_added: List[Dict[str, Any]] = field(default_factory=list)   # "keep my res capped" additions
 
     @property
     def available(self) -> int:
@@ -533,15 +534,51 @@ class TradeFinderService:
         cap = max(1, min(int(s.get("max_results") or DEFAULT_MAX_RESULTS), HARD_MAX_RESULTS))
         return min(FIRST_PAGE, cap), cap
 
+    def _cap_slot(self, req: SearchRequest) -> Optional[str]:
+        """The gear slot whose res caps a search must keep: the chosen one, or the ring that needs least."""
+        if req.target_slot:
+            return req.target_slot
+        sslot = SLOTS[req.slot].scorer_slot
+        if sslot:
+            return sslot
+        if req.slot == "ring":
+            prof = self.profile()
+            if prof is None:
+                return None
+            need = {r: sum(v["min"] for v in self.scorer.res_needs(prof, r).values()) for r in ("Ring 1", "Ring 2")}
+            return min(need, key=need.get)
+        return None
+
+    def keep_caps(self, req: SearchRequest) -> List[Dict[str, Any]]:
+        """Raise/add the res minimums that keep every cap when this item replaces the current one.
+        Returns what was added or raised (shown under the form)."""
+        prof = self.profile()
+        slot = self._cap_slot(req)
+        if prof is None or not slot:
+            return []
+        changed = []
+        for key, need in self.scorer.res_needs(prof, slot).items():
+            have = next((s for s in req.stats if s.key == key), None)
+            if have is None:
+                req.stats.append(StatWant(key=key, min=need["min"]))
+            elif have.optional or have.min is None or have.min < need["min"]:
+                have.min, have.optional = need["min"], False
+            else:
+                continue
+            changed.append({"key": key, "min": need["min"], "slot": slot, "why": need["why"],
+                            "label": f"{STATS[key].short} ≥ {need['min']:g}"})
+        return changed
+
     def _session(self, request: Dict[str, Any], cap: Optional[int] = None) -> SearchSession:
         req = SearchRequest.from_dict(request)
+        caps_added = self.keep_caps(req) if req.keep_caps else []
         body = build_query(req)
         s = self.settings()
         league, fmt = s["league"], s["link_format"]
         self.cache.ttl = float(s.get("cache_ttl_s") if s.get("cache_ttl_s") is not None else 300)
         return SearchSession(request=dict(request), req=req, body=body, league=league, fmt=fmt,
                              qhash=query_hash(body, league), link=links.search_link(body, league, fmt),
-                             cap=cap or self._limits()[1])
+                             cap=cap or self._limits()[1], caps_added=caps_added)
 
     def _client(self, sess: SearchSession, status, token: CancelToken, job: Optional[Job] = None) -> TradeClient:
         def reason(why: str, kind: str) -> None:
@@ -613,12 +650,30 @@ class TradeFinderService:
         mismatched = flag_filter_mismatches(rows, results, body, self.scorer.mod_parser())
         rows = rank_rows(rows)
         total = sess.search.total if sess.search else 0
-        return {"rows": [r.to_dict() for r in rows], "total": total, "shown": len(rows), "link": sess.link,
+        return {"caps_added": sess.caps_added, "cap_fix": self._cap_fix(rows, req),
+                "rows": [r.to_dict() for r in rows], "total": total, "shown": len(rows), "link": sess.link,
                 "cached": sess.requests == 0 and sess.search is not None, "requests": sess.requests,
                 "fetched": len(results), "available": sess.available, "cap": sess.cap,
                 "can_load_more": sess.can_load_more, "scorer": self.scorer.status(), "query": body,
                 "request": sess.req.to_dict(), "build_loaded": profile is not None, "over_budget_dropped": dropped,
                 "filter_mismatches": mismatched, "unreadable": broken, "budget_ex": budget_in_ex(req, rates)}
+
+    def _cap_fix(self, rows: List[Row], req: SearchRequest) -> Optional[Dict[str, Any]]:
+        """All shown listings break a res cap: the one-click fix (the res minimums that keep the caps)."""
+        if not rows or not all(r.fails for r in rows):
+            return None
+        prof = self.profile()
+        slots = [r.scored_slot for r in rows if r.scored_slot]
+        slot = max(set(slots), key=slots.count) if slots else self._cap_slot(req)
+        if prof is None or not slot:
+            return None
+        have = {s.key: s.min for s in req.stats if not s.optional}
+        add = [{"key": k, "min": v["min"], "label": f"{STATS[k].short} ≥ {v['min']:g}"}
+               for k, v in self.scorer.res_needs(prof, slot).items() if (have.get(k) or 0) < v["min"]]
+        if not add:
+            return None
+        return {"slot": slot, "stats": add, "text": f"None of these keep your res capped. Add "
+                                                    f"{', '.join(a['label'] for a in add)} ({slot})."}
 
     def run_search(self, request: Dict[str, Any], status: Callable[[str, Optional[float]], None] = lambda m, w=None: None,
                    use_cache: bool = True, token: Optional[CancelToken] = None,
