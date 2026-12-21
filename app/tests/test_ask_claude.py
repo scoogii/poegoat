@@ -24,7 +24,7 @@ KEY = "sk-ant-api03-TESTKEY-abcdefghijklmnop-1234"
 def demo(handler, signed_in=True, key=KEY):
     ctx = build_demo_context(Path(tempfile.mkdtemp(prefix="tf-claude-")), claude=False)
     ctx.trade.transport._429 = False
-    ctx.trade.search_limiter.sleep = ctx.trade.fetch_limiter.sleep = lambda s: None
+    ctx.trade.transport.latency = 0
     ctx.shell.signed_out = not signed_in
     fake = FakeAnthropic(handler)
     ctx.keys = MemoryKeyStore(key)

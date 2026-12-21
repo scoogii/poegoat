@@ -19,6 +19,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional, Protocol
 
+from .cancel import Cancelled, CancelToken
+
 SITE_HOST_RX = r"(^|\.)pathofexile\.com$"
 # Read-only endpoints the app may call from the sign-in page. Nothing that buys, whispers or travels.
 ALLOWED_PREFIXES = ("/api/trade2/search/", "/api/trade2/fetch/", "/api/trade2/data/",
@@ -55,7 +57,8 @@ class TransportError(RuntimeError):
 
 
 class Transport(Protocol):
-    def request(self, method: str, path: str, body: Optional[dict] = None) -> HttpResponse: ...
+    def request(self, method: str, path: str, body: Optional[dict] = None,
+                cancel: Optional[CancelToken] = None) -> HttpResponse: ...
 
 
 def build_fetch_script(req_id: str, method: str, path: str, body: Optional[dict]) -> str:
@@ -67,18 +70,31 @@ def build_fetch_script(req_id: str, method: str, path: str, body: Optional[dict]
     if body is not None:
         headers["Content-Type"] = "application/json"
         opts["body"] = json.dumps(body, separators=(",", ":"))
+    # Each request gets its own AbortController, kept in window.__tradefinder.__ctl[id] so
+    # build_abort_script() can stop it (Cancel / Esc / a newer search).
     return (
         "(function(){"
-        "var S=(window.__tradefinder=window.__tradefinder||{});"
+        "var S=(window.__tradefinder=window.__tradefinder||{});var C=(S.__ctl=S.__ctl||{});"
         f"var id={json.dumps(req_id)};"
         f"if(!new RegExp({json.dumps(SITE_HOST_RX)}).test(location.hostname)){{"
         "S[id]={done:true,error:'wrong_origin',where:location.href};return 'wrong_origin';}"
+        "var ctl=(typeof AbortController!=='undefined')?new AbortController():null;if(ctl)C[id]=ctl;"
+        f"var o={json.dumps(opts)};if(ctl)o.signal=ctl.signal;"
         "S[id]={done:false};"
-        f"fetch({json.dumps(path)},{json.dumps(opts)})"
+        f"fetch({json.dumps(path)},o)"
         ".then(function(r){var h={};r.headers.forEach(function(v,k){h[k.toLowerCase()]=v;});"
-        "return r.text().then(function(t){S[id]={done:true,status:r.status,headers:h,body:t};});})"
-        ".catch(function(e){S[id]={done:true,error:String(e)};});"
+        "return r.text().then(function(t){delete C[id];S[id]={done:true,status:r.status,headers:h,body:t};});})"
+        ".catch(function(e){delete C[id];S[id]={done:true,error:(e&&e.name==='AbortError')?'aborted':String(e)};});"
         "return 'started';})()"
+    )
+
+
+def build_abort_script(req_id: str) -> str:
+    """JS that aborts one in-flight request and forgets it (safe if it already finished)."""
+    return (
+        "(function(){var S=window.__tradefinder||{};var C=S.__ctl||{};"
+        f"var id={json.dumps(req_id)};var c=C[id];delete C[id];delete S[id];"
+        "if(c){try{c.abort();}catch(e){}return 'aborted';}return 'gone';})()"
     )
 
 
@@ -109,7 +125,10 @@ class WebviewFetchTransport:
         self.get_window, self.timeout, self.poll = get_window, timeout, poll
         self.sleep, self.clock = sleep, clock
 
-    def request(self, method: str, path: str, body: Optional[dict] = None) -> HttpResponse:
+    def request(self, method: str, path: str, body: Optional[dict] = None,
+                cancel: Optional[CancelToken] = None) -> HttpResponse:
+        if cancel is not None:
+            cancel.check()
         win = self.get_window()
         if win is None:
             raise TransportError("The Path of Exile sign-in window is not open. Click 'Sign in' first.")
@@ -123,6 +142,9 @@ class WebviewFetchTransport:
                                  "Go back to www.pathofexile.com in that window and try again.")
         deadline = self.clock() + self.timeout
         while True:
+            if cancel is not None and cancel.cancelled:
+                self._abort(win, req_id)
+                raise Cancelled(cancel.reason or "cancelled")
             try:
                 r = _as_obj(win.evaluate_js(build_poll_script(req_id)))
             except Exception as e:
@@ -135,8 +157,19 @@ class WebviewFetchTransport:
                 hdrs = r.get("headers") if isinstance(r.get("headers"), dict) else {}
                 return HttpResponse(r.get("status", 0), hdrs, r.get("body"))
             if self.clock() > deadline:
+                self._abort(win, req_id)
                 raise TransportError(f"No answer from pathofexile.com after {self.timeout:.0f}s")
-            self.sleep(self.poll)
+            if cancel is not None and self.sleep is time.sleep:
+                cancel.wait(self.poll)                    # wakes up at once on cancel
+            else:
+                self.sleep(self.poll)
+
+    @staticmethod
+    def _abort(win: Any, req_id: str) -> None:
+        try:
+            win.evaluate_js(build_abort_script(req_id))
+        except Exception:      # the window may be gone; nothing left to abort then
+            pass
 
 
 class FakeTransport:
@@ -150,7 +183,8 @@ class FakeTransport:
         self.routes.append((method.upper(), prefix, list(responses)))
         return self
 
-    def request(self, method: str, path: str, body: Optional[dict] = None) -> HttpResponse:
+    def request(self, method: str, path: str, body: Optional[dict] = None,
+                cancel: Optional[CancelToken] = None) -> HttpResponse:
         self.calls.append((method.upper(), path, body))
         for m, prefix, queue in self.routes:
             if m == method.upper() and path.startswith(prefix) and queue:

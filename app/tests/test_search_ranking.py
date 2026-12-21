@@ -7,7 +7,8 @@ from tradefinder_app.scoring.adapter import ScorerAdapter, ScoreResult
 from tradefinder_app.service import Row, TradeFinderService, rank_rows
 from tradefinder_app.storage import Storage
 from tradefinder_app.trade.client import TradeApiError, TradeClient
-from tradefinder_app.trade.ratelimit import RateLimiter, RateLimitHalted
+from tradefinder_app.trade.ratelimit import RateLimitHalted, Window
+from tradefinder_app.trade.scheduler import TradeScheduler
 from tradefinder_app.trade.transport import HttpResponse
 
 REQ = {"slot": "ring", "stats": [{"key": "life", "min": 80}, {"key": "chaos_res", "min": 10}], "max_price": 50}
@@ -124,17 +125,25 @@ class FilterMatchTests(unittest.TestCase):
         self.assertEqual([r.listing_id for r in rank_rows([a, b, row(2.0, 3, lid="low")])], ["low", "unscored", "mismatch"])
 
 
+def sched(site, c=None, **kw):
+    c = c or Clock()
+    return TradeScheduler(site, clock=c, sleep=c.sleep, **kw), c
+
+
+def many(n):
+    items = []
+    for i in range(n):
+        it = json.loads(json.dumps(listings()[i % 10]))
+        it["id"] = f"id{i:02d}"
+        items.append(it)
+    return items
+
+
 class ClientTests(unittest.TestCase):
     def test_batches_and_cap(self):
-        items = []
-        for i in range(45):
-            it = json.loads(json.dumps(listings()[i % 10]))
-            it["id"] = f"id{i:02d}"
-            items.append(it)
-        site = TradeSite(items)
-        c = Clock()
-        cl = TradeClient(site, "Conquerors of Wraeclast", search_limiter=RateLimiter("s", 6, clock=c, sleep=c.sleep),
-                         fetch_limiter=RateLimiter("f", 4, clock=c, sleep=c.sleep))
+        site = TradeSite(many(45))
+        s, c = sched(site)
+        cl = TradeClient(s, "Conquerors of Wraeclast")
         sr = cl.search({"query": {}})
         got = cl.fetch(sr, 30)
         self.assertEqual(len(got), 30)
@@ -142,26 +151,23 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(len(fetches), 3)
         self.assertTrue(fetches[0].endswith("?query=Q1"))
         self.assertEqual(site.calls[0][1], "/api/trade2/search/poe2/Conquerors%20of%20Wraeclast")
-        self.assertAlmostEqual(sum(c.slept), 8.0)      # 2 waits of 4s between 3 fetch batches
 
     def test_429_then_success(self):
         rl = {"x-rate-limit-rules": "Ip", "x-rate-limit-ip": "8:10:60", "x-rate-limit-ip-state": "1:10:0"}
         ok = HttpResponse(200, rl, json.dumps({"id": "Q", "result": ["a"], "total": 1}))
         site = TradeSite(listings(), [HttpResponse(429, {"retry-after": "7"}, "{}"), ok])
-        c = Clock()
         msgs = []
-        cl = TradeClient(site, "L", status=lambda m, w=None: msgs.append((m, w)),
-                         search_limiter=RateLimiter("s", 1, clock=c, sleep=c.sleep))
+        s, c = sched(site)
+        cl = TradeClient(s, "L", status=lambda m, w=None: msgs.append((m, w)))
         self.assertEqual(cl.search({}).ids, ["a"])
-        self.assertGreaterEqual(sum(c.slept), 10)     # max(retry-after 7, backoff 10)
-        self.assertTrue(any(m.startswith("Rate limited, waiting") for m, _ in msgs))
+        self.assertGreaterEqual(sum(c.slept), 7)      # Retry-After honoured
+        self.assertTrue(any(m.startswith("Rate limited by the trade site, waiting 7s") for m, _ in msgs))
 
     def test_repeated_429_halts(self):
         site = TradeSite(listings(), [HttpResponse(429, {}, "{}")])
-        c = Clock()
-        cl = TradeClient(site, "L", search_limiter=RateLimiter("s", 1, clock=c, sleep=c.sleep))
+        s, c = sched(site)
         with self.assertRaises(RateLimitHalted):
-            cl.search({})
+            TradeClient(s, "L").search({})
         self.assertEqual(len(site.calls), 3)
 
     def test_error_kinds(self):
@@ -170,10 +176,9 @@ class ClientTests(unittest.TestCase):
                  (HttpResponse(400, {}, '{"error":{"code":2,"message":"Query is too complex."}}'), "query"),
                  (HttpResponse(500, {}, "oops"), "api")]
         for resp, kind in cases:
-            c = Clock()
-            cl = TradeClient(TradeSite(listings(), [resp]), "L", search_limiter=RateLimiter("s", 0, clock=c, sleep=c.sleep))
+            s, c = sched(TradeSite(listings(), [resp]))
             with self.assertRaises(TradeApiError) as cm:
-                cl.search({})
+                TradeClient(s, "L").search({})
             self.assertEqual(cm.exception.kind, kind, resp.text)
 
 
@@ -224,9 +229,9 @@ class ServiceTests(unittest.TestCase):
         res = svc.run_search(REQ)
         self.assertTrue(res["cached"])
         self.assertEqual(len(site.calls), n)                              # no new requests
-        raw = svc.storage.db.execute("SELECT raw_json FROM listings").fetchall()
-        self.assertTrue(raw)
-        self.assertFalse(any("token" in r[0].lower() for r in raw))
+        found, missing = svc.cache.get_listings([x["id"] for x in listings()])
+        self.assertTrue(found and not missing)
+        self.assertFalse(any("token" in json.dumps(r).lower() for r in found.values()))
 
     def test_stub_scorer_sorts_by_price(self):
         class NoScorer(ScorerAdapter):

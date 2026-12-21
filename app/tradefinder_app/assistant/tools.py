@@ -3,8 +3,11 @@ is_error, card for the chat UI or None). Nothing here buys, whispers or travels.
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from ..trade.cancel import CancelToken
+from ..trade.client import FIRST_PAGE
 from ..trade.query import QueryError
 from ..trade.stats import SLOTS, STAT_ALIASES, STATS
 
@@ -171,7 +174,11 @@ class ToolRunner:
                                "make_trade_link meanwhile."}, None
         top = max(1, min(int(a.get("top_n") or TOP_N_DEFAULT), TOP_N_MAX))
         progress("Searching trade…")
-        res = self.ctx.trade.run_search(req, lambda m, w=None: progress(m))
+        # Same queue and limiter as the Trade Finder page; Stop in the chat cancels it at once.
+        stop = getattr(getattr(self.ctx, "claude", None), "_cancel", None)
+        token = CancelToken(stop) if isinstance(stop, threading.Event) else CancelToken()
+        res = self.ctx.trade.run_search(req, lambda m, w=None: progress(m), token=token,
+                                        max_results=FIRST_PAGE)
         rows = res["rows"][:top]
         out = [{"listing_id": r["listing_id"], "name": r["name"] or r["base"], "base": r["base"],
                 "score": r["score"], "verdict": r["verdict"], "summary": r["summary"],

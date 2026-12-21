@@ -18,7 +18,7 @@ class PlanApiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.dir = Path(tempfile.mkdtemp(prefix="tf-plan-"))
         cls.ctx = build_demo_context(cls.dir)
-        cls.ctx.trade.search_limiter.sleep = cls.ctx.trade.fetch_limiter.sleep = lambda s: None
+        cls.ctx.trade.transport.latency = 0
         cls.api = Api(cls.ctx)
         cls.ctx.trade.transport._429 = False
         cls.res = cls.ctx.trade.run_search({"slot": "ring", "stats": [{"key": "life", "min": 40}]})

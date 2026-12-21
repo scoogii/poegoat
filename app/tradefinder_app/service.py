@@ -5,6 +5,7 @@ FakeTransport and needs no display.
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 import threading
@@ -20,11 +21,14 @@ from .scoring.adapter import ScorerAdapter, ScoreResult
 from .rates import CurrencyRates
 from .storage import Storage, strip_sensitive
 from .trade import links, match
-from .trade.client import DEFAULT_MAX_RESULTS, HARD_MAX_RESULTS, TradeApiError, TradeClient
+from .trade.cache import SearchCache
+from .trade.cancel import Cancelled, CancelToken
+from .trade.client import (DEFAULT_MAX_RESULTS, FETCH_BATCH, FIRST_PAGE, HARD_MAX_RESULTS, SearchResult,
+                           TradeApiError, TradeClient)
 from .trade.query import QueryError, SearchRequest, build_query, estimate_complexity, query_hash
-from .trade.ratelimit import (DEFAULT_DATA_INTERVAL, DEFAULT_FETCH_INTERVAL, DEFAULT_SEARCH_INTERVAL,
-                              RateLimiter, RateLimitHalted)
-from .trade.stats import SLOTS
+from .trade.ratelimit import RateLimitHalted
+from .trade.scheduler import TradeScheduler
+from .trade.stats import SLOTS, STATS
 from .trade.modtext import mod_text, mod_texts
 from .trade.transport import Transport, TransportError
 
@@ -180,18 +184,48 @@ def unreadable_row(result: Any, err: Exception, link: str) -> Row:
 
 
 @dataclass
+class SearchSession:
+    """One search: its query, the search id + listing ids, and what has been fetched so far."""
+    request: Dict[str, Any]
+    req: SearchRequest
+    body: Dict[str, Any]
+    league: str
+    fmt: str
+    qhash: str
+    link: str
+    cap: int
+    search: Optional[SearchResult] = None
+    results: List[Dict[str, Any]] = field(default_factory=list)
+    search_cached: bool = False
+    requests: int = 0                   # trade requests this session actually made
+
+    @property
+    def available(self) -> int:
+        return min(len(self.search.ids), self.cap) if self.search else 0
+
+    @property
+    def can_load_more(self) -> bool:
+        return self.search is not None and len(self.results) < self.available
+
+
+@dataclass
 class Job:
     id: str
-    state: str = "running"            # running | done | error
+    state: str = "running"            # running | done | error | cancelled
     message: str = "Starting…"
     wait_s: Optional[float] = None
+    wait_reason: Optional[str] = None  # pace | window | retry | penalty (only while waiting)
     result: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
     error_kind: Optional[str] = None
+    phase: str = "search"             # search | more
     started: float = field(default_factory=time.time)
+    token: Any = field(default=None, repr=False)
+    session: Any = field(default=None, repr=False)
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        return {k: getattr(self, k) for k in ("id", "state", "message", "wait_s", "wait_reason", "result", "error",
+                                              "error_kind", "phase", "started")}
 
 
 class TradeFinderService:
@@ -202,14 +236,17 @@ class TradeFinderService:
         self.transport = transport
         self.scorer = scorer or ScorerAdapter()
         self.jobs: Dict[str, Job] = {}
-        self._busy = threading.Lock()
+        self._jobs_lock = threading.Lock()
+        self._current: Optional[Job] = None            # the Trade Finder page's search (a new one cancels it)
         self.run_async = run_async
-        # One set of limiters for the whole app session (shared across searches).
-        iv = {"search": DEFAULT_SEARCH_INTERVAL, "fetch": DEFAULT_FETCH_INTERVAL, "data": DEFAULT_DATA_INTERVAL}
-        iv.update(intervals or {})
-        self.search_limiter = RateLimiter("search", iv["search"], clock=clock, sleep=sleep)
-        self.fetch_limiter = RateLimiter("fetch", iv["fetch"], clock=clock, sleep=sleep)
-        self.data_limiter = RateLimiter("data", iv["data"], clock=clock, sleep=sleep)
+        # ONE scheduler for every pathofexile.com request of the app session: Trade Finder, Ask Claude,
+        # account sync, leagues. Its per-policy limiter state lives as long as the app.
+        spacing = dict(intervals or {})
+        spacing.setdefault("account", spacing.get("data"))
+        spacing = {k: v for k, v in spacing.items() if v is not None}
+        self.scheduler = TradeScheduler(transport, clock=clock, sleep=None if sleep is time.sleep else sleep,
+                                        min_spacing=spacing)
+        self.cache = SearchCache(clock=clock)
         self._profile = None
         self._listing_cache: Dict[str, Any] = {}       # listing id -> (listing JSON, row) for "Add to plan"
         self.rates = CurrencyRates(storage.get_settings, storage.set_settings)   # prices wired in context.py
@@ -307,7 +344,7 @@ class TradeFinderService:
             raise charsync.CharacterSyncError("Paste a PoB code once first: account sync only updates gear, "
                                               "the computed stats come from PoB.")
         s = self.settings()
-        limited = _LimitedTransport(self.transport, self.data_limiter)
+        limited = _ScheduledTransport(self.scheduler, "account")
         got = charsync.fetch_account_items(limited, s.get("account_name") or None, character or s.get("character_name") or None)
         self.storage.set_settings({"account_items": got["items"], "character_name": got["character"],
                                    "last_synced": time.time(), "last_sync_source": "account"})
@@ -455,6 +492,28 @@ class TradeFinderService:
             self._clip_dismissed = set()
         self._clip_dismissed.add(h)
 
+    # ---------------------------------------------------------------- slot picker (Trade Finder form)
+    def slot_picker(self) -> Dict[str, Any]:
+        """Gear chips for the form: badge per slot and a ready request with a one-line 'why' per stat."""
+        prof = self.profile()
+        chips = self.scorer.slot_picker(prof, set(STATS)) if prof is not None else []
+        ov: Dict[str, Any] = {}
+        if prof is not None:
+            try:
+                ov = self.scorer.overview(prof)
+            except Exception:
+                applog.log.exception("overview for the slot picker failed")
+        for c in chips:
+            if c.get("trade_slot") and not c.get("disabled"):
+                stats = [{"key": x["key"], "min": x["min"], "optional": x["optional"]} for x in c["prefill"]]
+                if not any(x["key"] == "life" for x in stats) and "life" in SLOTS[c["trade_slot"]].stats:
+                    stats.insert(0, {"key": "life", "min": None, "optional": False})
+                c["request"] = {"slot": c["trade_slot"], "target_slot": c["scorer_slot"], "stats": stats,
+                                "match": "all", "instant_only": True, "rarity": "nonunique"}
+                c["why"] = {x["key"]: x["why"] for x in c["prefill"]}
+        blockers = [b["text"] for b in ov.get("blockers", []) if b.get("level") == "bad"]
+        return {"chips": chips, "level": ov.get("level"), "blockers": blockers, "has_build": prof is not None}
+
     # ---------------------------------------------------------------- query / links
     def preview(self, request: Dict[str, Any]) -> Dict[str, Any]:
         req = SearchRequest.from_dict(request)
@@ -466,32 +525,69 @@ class TradeFinderService:
                 "link_q": links.link_q(body, league), "link_b64": links.link_b64(body["query"], league)}
 
     # ---------------------------------------------------------------- search
-    def run_search(self, request: Dict[str, Any], status: Callable[[str, Optional[float]], None] = lambda m, w=None: None,
-                   use_cache: bool = True) -> Dict[str, Any]:
+    def _limits(self) -> "tuple[int, int]":
+        """(first page, cap). The first page is one fetch call; more only on "Load more"."""
+        s = self.settings()
+        cap = max(1, min(int(s.get("max_results") or DEFAULT_MAX_RESULTS), HARD_MAX_RESULTS))
+        return min(FIRST_PAGE, cap), cap
+
+    def _session(self, request: Dict[str, Any], cap: Optional[int] = None) -> SearchSession:
         req = SearchRequest.from_dict(request)
         body = build_query(req)
         s = self.settings()
         league, fmt = s["league"], s["link_format"]
-        max_results = max(1, min(int(s.get("max_results") or DEFAULT_MAX_RESULTS), HARD_MAX_RESULTS))
-        qhash = query_hash(body, league)
-        search_link = links.search_link(body, league, fmt)
-        self.storage.set_settings({"last_request": req.to_dict()})
+        self.cache.ttl = float(s.get("cache_ttl_s") if s.get("cache_ttl_s") is not None else 300)
+        return SearchSession(request=dict(request), req=req, body=body, league=league, fmt=fmt,
+                             qhash=query_hash(body, league), link=links.search_link(body, league, fmt),
+                             cap=cap or self._limits()[1])
 
-        cached = self.storage.cached_search(qhash, float(s.get("cache_ttl_s") or 0)) if use_cache else None
-        if cached:
-            status("Using results from a moment ago (cached, no new requests)", None)
-            results, total, from_cache = cached["listings"], cached["total"], True
-        else:
-            client = TradeClient(self.transport, league, status=status, search_limiter=self.search_limiter,
-                                 fetch_limiter=self.fetch_limiter, data_limiter=self.data_limiter)
-            sr = client.search(body)
-            results = [strip_sensitive(r) for r in client.fetch(sr, max_results)] if sr.ids else []
-            total, from_cache = sr.total, False
-            self.storage.save_search(league, qhash, req.to_dict(), body, sr.id, total, search_link, results)
+    def _client(self, sess: SearchSession, status, token: CancelToken, job: Optional[Job] = None) -> TradeClient:
+        def reason(why: str, kind: str) -> None:
+            if job is not None:
+                job.wait_reason = why
+        return TradeClient(self.scheduler, sess.league, status=status, token=token, on_wait_reason=reason)
 
+    def _do_search(self, sess: SearchSession, client: TradeClient, use_cache: bool = True) -> None:
+        hit = self.cache.get_search(sess.qhash) if use_cache else None
+        if hit is not None:
+            sess.search, sess.search_cached = hit, True
+            self.storage.save_search(sess.league, sess.qhash, sess.req.to_dict(), sess.body, hit.id, hit.total,
+                                     sess.link, [])            # keeps "Recent searches" in order
+            applog.log.info("search %s: reused from cache (%d ids, no request)", sess.qhash[:8], len(hit.ids))
+            return
+        sent = self.scheduler.sent
+        sess.search = client.search(sess.body)
+        sess.requests += self.scheduler.sent - sent
+        self.cache.put_search(sess.qhash, sess.search)
+        self.storage.save_search(sess.league, sess.qhash, sess.req.to_dict(), sess.body, sess.search.id,
+                                 sess.search.total, sess.link, [])
+        applog.log.info("search %s: %d of %d listings available", sess.qhash[:8], len(sess.search.ids),
+                        sess.search.total)
+
+    def _fetch_page(self, sess: SearchSession, client: TradeClient, n: int,
+                    on_batch: Optional[Callable[[], None]] = None) -> None:
+        """Fetch the next n listings (≤ cap), reusing cached listings, 10 per request."""
+        start = len(sess.results)
+        ids = sess.search.ids[start:min(start + n, sess.available)] if sess.search else []
+        for i in range(0, len(ids), FETCH_BATCH):
+            batch = ids[i:i + FETCH_BATCH]
+            found, missing = self.cache.get_listings(batch)
+            if missing:
+                client.status(f"Fetching listings {start + i + 1}–{start + i + len(batch)}…", None)
+                sent = self.scheduler.sent
+                got = [strip_sensitive(r) for r in client.fetch_batch(sess.search.id, missing)]
+                sess.requests += self.scheduler.sent - sent
+                self.cache.put_listings(got)
+                found.update({str(r.get("id", "")): r for r in got})
+            sess.results.extend(found[x] for x in batch if x in found)
+            if on_batch:
+                on_batch()
+
+    def _score(self, sess: SearchSession, status=lambda m, w=None: None) -> Dict[str, Any]:
+        req, body, league, fmt, results = sess.req, sess.body, sess.league, sess.fmt, sess.results
         status(f"Scoring {len(results)} listings…", None)
         profile = self.profile()
-        slot = SLOTS[req.slot].scorer_slot
+        slot = req.target_slot or SLOTS[req.slot].scorer_slot
         self._apply_rates()                       # live poe.ninja rates may have changed since the last search
         rates = self._rates()
         rows = []
@@ -508,36 +604,56 @@ class TradeFinderService:
                 broken += 1
                 applog.log.exception("could not read listing %s", r.get("id") if isinstance(r, dict) else "?")
                 rows.append(unreadable_row(r, e, links.search_link(body, league, fmt)))
-        if s.get("debug_logging"):
-            applog.dump_last_fetch({"league": league, "query": body, "total": total, "cached": from_cache,
-                                    "results": results})
+        if self.settings().get("debug_logging"):
+            applog.dump_last_fetch({"league": league, "query": body, "total": sess.search.total if sess.search else 0,
+                                    "cached": sess.requests == 0, "results": results})
         rows, dropped = filter_budget(rows, budget_in_ex(req, rates))
         mismatched = flag_filter_mismatches(rows, results, body, self.scorer.mod_parser())
         rows = rank_rows(rows)
-        return {"rows": [r.to_dict() for r in rows], "total": total, "shown": len(rows), "link": search_link,
-                "cached": from_cache, "scorer": self.scorer.status(), "query": body,
-                "build_loaded": profile is not None, "over_budget_dropped": dropped,
-                "filter_mismatches": mismatched, "unreadable": broken}
+        total = sess.search.total if sess.search else 0
+        return {"rows": [r.to_dict() for r in rows], "total": total, "shown": len(rows), "link": sess.link,
+                "cached": sess.requests == 0 and sess.search is not None, "requests": sess.requests,
+                "fetched": len(results), "available": sess.available, "cap": sess.cap,
+                "can_load_more": sess.can_load_more, "scorer": self.scorer.status(), "query": body,
+                "request": sess.req.to_dict(), "build_loaded": profile is not None, "over_budget_dropped": dropped,
+                "filter_mismatches": mismatched, "unreadable": broken, "budget_ex": budget_in_ex(req, rates)}
+
+    def run_search(self, request: Dict[str, Any], status: Callable[[str, Optional[float]], None] = lambda m, w=None: None,
+                   use_cache: bool = True, token: Optional[CancelToken] = None,
+                   max_results: Optional[int] = None) -> Dict[str, Any]:
+        """Synchronous search (Ask Claude, tests): search + the first page only (one fetch call)."""
+        first, cap = self._limits()
+        n = max(1, min(int(max_results), HARD_MAX_RESULTS)) if max_results else first
+        sess = self._session(request, cap=max(cap, n))
+        self.storage.set_settings({"last_request": sess.req.to_dict()})
+        client = self._client(sess, status, token or CancelToken())
+        self._do_search(sess, client, use_cache)
+        self._fetch_page(sess, client, n)
+        return self._score(sess, status)
 
     # ---------------------------------------------------------------- jobs (for the UI)
-    def start_search(self, request: Dict[str, Any]) -> Dict[str, Any]:
-        try:
-            build_query(SearchRequest.from_dict(request))     # validate now so errors show immediately
-        except QueryError as e:
-            return {"error": str(e)}
-        if not self._busy.acquire(blocking=False):
-            return {"error": "A search is already running."}
-        job = Job(id=uuid.uuid4().hex)
-        self.jobs[job.id] = job
+    def _new_job(self, phase: str) -> Job:
+        job = Job(id=uuid.uuid4().hex, phase=phase, token=CancelToken())
+        with self._jobs_lock:
+            self.jobs[job.id] = job
+            if len(self.jobs) > 50:                        # forget old finished jobs
+                for k in [k for k, j in self.jobs.items() if j.state != "running"][:-20]:
+                    self.jobs.pop(k, None)
+        return job
 
-        def status(msg: str, wait: Optional[float] = None) -> None:
-            job.message, job.wait_s = msg, wait
-
-        def work() -> None:
+    def _run(self, job: Job, work: Callable[[], None]) -> None:
+        def runner() -> None:
             try:
-                job.result = self.run_search(request, status)
-                job.state, job.message, job.wait_s = "done", f"Done: {job.result['shown']} listings scored", None
-            except (TradeApiError,) as e:
+                work()
+                if job.token.cancelled:
+                    raise Cancelled(job.token.reason)
+                res = job.result or {}
+                more = " · more available" if res.get("can_load_more") else ""
+                job.state, job.message, job.wait_s, job.wait_reason = \
+                    "done", f"Done: {res.get('shown', 0)} listings scored{more}", None, None
+            except Cancelled:
+                self._mark_cancelled(job)
+            except TradeApiError as e:
                 job.state, job.error, job.error_kind = "error", str(e), e.kind
             except RateLimitHalted as e:
                 job.state, job.error, job.error_kind = "error", str(e), "rate_limit"
@@ -546,25 +662,151 @@ class TradeFinderService:
             except (QueryError, pob.PobError) as e:
                 job.state, job.error, job.error_kind = "error", str(e), "input"
             except Exception as e:  # keep the UI alive whatever happens
-                applog.log.exception("search failed: %s", request)
+                applog.log.exception("search failed: %s", job.session.request if job.session else "?")
                 job.state, job.error, job.error_kind = "error", f"Unexpected error: {e!r}", "bug"
             finally:
-                self._busy.release()
+                job.wait_s = job.wait_reason = None
 
         if self.run_async:
-            threading.Thread(target=work, daemon=True).start()
+            threading.Thread(target=runner, daemon=True, name=f"search-{job.phase}").start()
         else:
-            work()
+            runner()
+
+    def _mark_cancelled(self, job: Job) -> None:
+        if job.state == "cancelled":
+            if job.result is not None and not job.result.get("cancelled"):
+                job.result = dict(job.result, cancelled=True)
+            return
+        n = (job.result or {}).get("shown", 0)
+        job.state, job.wait_s, job.wait_reason = "cancelled", None, None
+        job.message = "Search cancelled" + (f": showing the {n} listings already scored" if n else "")
+        if job.result is not None:
+            job.result = dict(job.result, cancelled=True)
+        applog.log.info("search job %s cancelled (%s)", job.id[:8], job.token.reason or "user")
+
+    def start_search(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Start a Trade Finder search. A search that is still running is cancelled first."""
+        try:
+            sess = self._session(request)                    # validate now so errors show immediately
+        except QueryError as e:
+            return {"error": str(e)}
+        prev = self._current
+        if prev is not None and prev.state == "running":
+            prev.token.cancel("replaced by a new search")
+            self._mark_cancelled(prev)
+        job = self._new_job("search")
+        job.session = sess
+        self._current = job
+        self.storage.set_settings({"last_request": sess.req.to_dict()})
+        applog.log.info("search job %s: %s, %d stat(s)", job.id[:8], sess.req.slot, len(sess.req.stats))
+        first, _cap = self._limits()
+
+        def work() -> None:
+            client = self._client(sess, lambda m, w=None: self._status(job, m, w), job.token, job)
+            self._do_search(sess, client)
+
+            def scored() -> None:                           # partial results survive a cancel
+                job.result = self._score(sess)
+            self._fetch_page(sess, client, first, on_batch=scored)
+            job.result = self._score(sess, lambda m, w=None: self._status(job, m, w))
+        self._run(job, work)
         return {"job_id": job.id}
+
+    @staticmethod
+    def _status(job: Job, msg: str, wait: Optional[float]) -> None:
+        if job.state != "running":
+            return
+        job.message, job.wait_s = msg, wait
+        if wait is None:
+            job.wait_reason = None
+
+    def load_more(self, job_id: str) -> Dict[str, Any]:
+        """Fetch the next page (10) of a finished search, up to the cap. Cached listings cost nothing."""
+        job = self.jobs.get(job_id)
+        if job is None or job.session is None:
+            return {"error": "That search is no longer in memory. Search again."}
+        if job.state == "running":
+            return {"error": "Still working on this search."}
+        sess = job.session
+        if not sess.can_load_more:
+            return {"error": f"That's all for this search ({sess.available} listings, cap {sess.cap}). "
+                             "Change Settings → Results per search for more."}
+        prev = self._current
+        if prev is not None and prev is not job and prev.state == "running":
+            prev.token.cancel("replaced by load more")
+            self._mark_cancelled(prev)
+        job.token, job.state, job.phase, job.error, job.error_kind = CancelToken(), "running", "more", None, None
+        job.message = "Loading more…"
+        self._current = job
+
+        def work() -> None:
+            client = self._client(sess, lambda m, w=None: self._status(job, m, w), job.token, job)
+
+            def scored() -> None:
+                job.result = self._score(sess)
+            self._fetch_page(sess, client, FETCH_BATCH, on_batch=scored)
+            job.result = self._score(sess)
+        self._run(job, work)
+        return {"job_id": job.id}
+
+    def cancel_search(self, job_id: Optional[str] = None) -> Dict[str, Any]:
+        """Stop at once: queued requests are dropped, a wait ends, an in-flight fetch is aborted."""
+        job = self.jobs.get(job_id) if job_id else self._current
+        if job is None:
+            return {"state": "none"}
+        if job.state == "running":
+            job.token.cancel("cancelled by you")
+            self._mark_cancelled(job)
+        return self.job_status(job.id)
 
     def job_status(self, job_id: str) -> Dict[str, Any]:
         job = self.jobs.get(job_id)
-        return job.to_dict() if job else {"state": "error", "error": "Unknown job"}
+        if not job:
+            return {"state": "error", "error": "Unknown job"}
+        d = job.to_dict()
+        d["budget"] = self.scheduler.budget()
+        return d
+
+    def trade_budget(self) -> Dict[str, Any]:
+        return self.scheduler.budget()
+
+    def recent_searches(self, limit: int = 10) -> List[Dict[str, Any]]:
+        """Last distinct searches (newest first) to re-run with one click; `cached` = costs no request."""
+        out, seen = [], set()
+        for r in self.storage.recent_searches(80):
+            key = r.get("query_hash")
+            if key in seen or not r.get("request_json"):
+                continue
+            seen.add(key)
+            try:
+                req = json.loads(r["request_json"])
+                label = describe_request(SearchRequest.from_dict(req))
+            except (ValueError, KeyError, QueryError, TypeError):
+                continue
+            out.append({"request": req, "label": label, "total": r.get("total"), "at": r.get("created_at"),
+                        "cached": self.cache.search_age(key) is not None})
+            if len(out) >= limit:
+                break
+        return out
 
     def load_leagues(self) -> List[Dict[str, Any]]:
-        client = TradeClient(self.transport, self.settings()["league"], search_limiter=self.search_limiter,
-                             fetch_limiter=self.fetch_limiter, data_limiter=self.data_limiter)
-        return client.leagues()
+        sess_league = self.settings()["league"]
+        return TradeClient(self.scheduler, sess_league).leagues()
+
+
+def describe_request(req: SearchRequest) -> str:
+    """'Ring 2: life 80+, chaos res 10+ · ≤ 50 ex' for recent searches."""
+    slot = req.target_slot or SLOTS[req.slot].label
+    stats = ", ".join(f"{_short_label(s.key)}{f' {s.min:g}+' if s.min is not None else ''}" for s in req.stats[:4])
+    if len(req.stats) > 4:
+        stats += f" +{len(req.stats) - 4}"
+    cur = {None: "ex", "exalted": "ex", "divine": "div", "chaos": "c"}.get(req.currency, req.currency or "")
+    price = f" · ≤ {req.max_price:g} {cur}" if req.max_price is not None else ""
+    return f"{slot}: {stats or 'any stats'}{price}"
+
+
+def _short_label(key: str) -> str:
+    return STATS[key].short if key in STATS else key
 
 
 _PLAN_META = {"listing_id", "price_ex", "price", "open_link", "score", "source"}
@@ -587,14 +829,11 @@ def fix_request(search: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"slot": slot, "stats": stats, "instant_only": True, "rarity": "nonunique"}
 
 
-class _LimitedTransport:
-    """Applies a RateLimiter to an arbitrary transport (used for the character endpoints)."""
+class _ScheduledTransport:
+    """A Transport whose requests queue through the scheduler (used for the character endpoints)."""
 
-    def __init__(self, transport: Transport, limiter: RateLimiter):
-        self.transport, self.limiter = transport, limiter
+    def __init__(self, scheduler: TradeScheduler, kind: str):
+        self.scheduler, self.kind = scheduler, kind
 
-    def request(self, method: str, path: str, body: Optional[dict] = None):
-        self.limiter.acquire()
-        resp = self.transport.request(method, path, body)
-        self.limiter.record_response(resp.status, resp.headers)
-        return resp
+    def request(self, method: str, path: str, body: Optional[dict] = None, cancel: Optional[CancelToken] = None):
+        return self.scheduler.request(self.kind, method, path, body, token=cancel)

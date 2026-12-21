@@ -20,7 +20,7 @@ class Account:
     def __init__(self, status=200):
         self.status, self.calls = status, []
 
-    def request(self, method, path, body=None):
+    def request(self, method, path, body=None, cancel=None):
         self.calls.append(path)
         if self.status != 200:
             return HttpResponse(self.status, {}, "{}")

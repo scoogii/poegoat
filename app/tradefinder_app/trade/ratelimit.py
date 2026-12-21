@@ -1,27 +1,36 @@
-"""Header-driven, conservative rate limiting for trade2 (DESIGN.md §3.2).
+"""Header-driven, *proactive* rate limiting for trade2 (DESIGN.md §3.2).
 
-Server headers (GGG developer docs):
-  X-Rate-Limit-Policy:  trade-search-request-limit
-  X-Rate-Limit-Rules:   Ip,Account
-  X-Rate-Limit-Ip:      8:10:60,15:60:120        hits:period_s:restriction_s, ...
-  X-Rate-Limit-Ip-State: 1:10:0,1:60:0           current_hits:period_s:active_restriction_s, ...
-  Retry-After:          60                        (on 429)
+Server headers (GGG developer docs), sent on every reply:
+  X-Rate-Limit-Policy:   trade-search-request-limit         (or trade-fetch-request-limit, ...)
+  X-Rate-Limit-Rules:    Ip,Account
+  X-Rate-Limit-Ip:       5:10:60,15:60:300                   hits:period_s:penalty_s per window
+  X-Rate-Limit-Ip-State: 1:10:0,1:60:0                       current_hits:period_s:active_penalty_s
+  Retry-After:           60                                  (on 429)
 
-Policy: never go faster than `min_interval` (default: one request every few seconds),
-never use the last slot of any window, honour Retry-After / active restrictions, back off
-exponentially on repeated 429s and stop for the session after `max_consecutive_429`.
+How `PolicyLimiter` paces (one per policy: search, fetch, data, account):
+  * It remembers when it sent each request and counts hits per window itself, so it can wait
+    BEFORE a window fills up instead of finding out from a 429.
+  * Each window may only be used up to `safety` (default 80%) of its max hits, at least 1.
+  * The server's -State header is the truth: if the server counts more hits than we do (another
+    tab, a restart, Ask Claude...), the extra hits are added and expire one period later.
+  * Active penalties, Retry-After and 429 backoff block the policy until they run out.
+  * Three 429s in a row pause the policy for at least 5 minutes (RateLimitHalted).
+Before the first reply the limits are unknown, so conservative guesses (DEFAULT_RULES) apply.
 """
 from __future__ import annotations
 
+import copy
 import math
 import time
+from collections import deque
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Mapping, Optional
+from typing import Callable, Deque, Dict, List, Mapping, Optional, Tuple
 
-DEFAULT_SEARCH_INTERVAL = 6.0
-DEFAULT_FETCH_INTERVAL = 4.0
-DEFAULT_DATA_INTERVAL = 10.0
+from .. import applog
+
 MAX_BACKOFF = 300.0
+HALT_PAUSE = 300.0
+SAFETY = 0.8
 
 
 @dataclass(frozen=True)
@@ -89,81 +98,188 @@ def parse_rate_limit_headers(headers: Mapping[str, str]) -> RateLimitInfo:
 
 
 class RateLimitHalted(RuntimeError):
-    """Too many 429s in a row; we stop sending requests for this session."""
+    """Too many 429s in a row; this policy is paused for a few minutes."""
 
 
-class RateLimiter:
-    def __init__(self, name: str, min_interval: float, *, safety_margin: int = 1, max_consecutive_429: int = 3,
-                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
-        self.name = name
-        self.min_interval = float(min_interval)
-        self.safety_margin = safety_margin
+# Guesses until the first reply tells us the real numbers (community-reported PoE2 values, ❓).
+DEFAULT_RULES: Dict[str, Dict[str, List[Window]]] = {
+    "search": {"Ip": [Window(5, 10, 60), Window(15, 60, 300), Window(30, 300, 1800)]},
+    "fetch": {"Ip": [Window(12, 4, 60), Window(16, 12, 300)]},
+    "data": {"Ip": [Window(5, 10, 60)]},
+    "account": {"Ip": [Window(3, 10, 60)]},
+}
+# Minimum gap between two requests of a policy, on top of the windows (a human pace).
+MIN_SPACING = {"search": 1.0, "fetch": 0.5, "data": 1.0, "account": 2.0}
+LABEL = {"search": "searches", "fetch": "fetches", "data": "data", "account": "account"}
+
+
+def _period(p: float) -> str:
+    return f"{p:g}s" if p < 120 else f"{p / 60:g} min"
+
+
+class PolicyLimiter:
+    """Paces one rate-limit policy. Not thread-safe on its own: TradeScheduler serialises calls."""
+
+    def __init__(self, kind: str, rules: Optional[Dict[str, List[Window]]] = None, *, safety: float = SAFETY,
+                 min_spacing: Optional[float] = None, max_consecutive_429: int = 3,
+                 clock: Callable[[], float] = time.monotonic):
+        self.kind = kind
+        self.policy: Optional[str] = None
+        self.rules: Dict[str, List[Window]] = copy.deepcopy(rules if rules is not None else DEFAULT_RULES.get(kind, {}))
+        self.from_server = False
+        self.safety = safety
+        self.min_spacing = MIN_SPACING.get(kind, 1.0) if min_spacing is None else float(min_spacing)
         self.max_consecutive_429 = max_consecutive_429
-        self.clock, self.sleep = clock, sleep
-        self.last_request: Optional[float] = None
+        self.clock = clock
+        self.sent: Deque[float] = deque(maxlen=512)
+        self.extra: Dict[Tuple[str, float], List[float]] = {}   # server-counted hits we didn't make: expiry times
         self.blocked_until = 0.0
-        self.interval = self.min_interval
+        self.block_reason = ""
         self.consecutive_429 = 0
-        self.halted = False
-        self.last_info: Optional[RateLimitInfo] = None
+        self.halted_until = 0.0
+        self.server_state: Dict[str, List[WindowState]] = {}
+        self._level = "ok"
 
-    # -- decisions ---------------------------------------------------------
-    def wait_time(self) -> float:
-        now = self.clock()
-        waits = [self.blocked_until - now]
-        if self.last_request is not None:
-            waits.append(self.last_request + self.interval - now)
-        return max(0.0, *waits)
+    # ---------------------------------------------------------------- counting
+    def allowed(self, w: Window) -> int:
+        return max(1, int(math.floor(w.max_hits * self.safety + 1e-9)))
 
-    def acquire(self, on_wait: Optional[Callable[[float], None]] = None) -> None:
-        """Block until a request may be sent. Calls on_wait(seconds_left) about once a second."""
-        if self.halted:
-            raise RateLimitHalted(f"{self.name}: stopped after {self.consecutive_429} rate-limit errors in a row")
-        while True:
-            w = self.wait_time()
-            if w <= 0:
-                break
-            if on_wait:
-                on_wait(w)
-            self.sleep(min(1.0, w))
-        self.last_request = self.clock()
+    def _expiries(self, rule: str, w: Window, now: float) -> List[float]:
+        ex = [t + w.period for t in self.sent if t + w.period > now]
+        ex += [e for e in self.extra.get((rule, w.period), []) if e > now]
+        return sorted(ex)
 
-    # -- feedback ----------------------------------------------------------
-    def record_response(self, status: int, headers: Mapping[str, str]) -> RateLimitInfo:
-        now = self.clock()
+    def used(self, rule: str, w: Window, now: Optional[float] = None) -> int:
+        return len(self._expiries(rule, w, self.clock() if now is None else now))
+
+    @property
+    def halted(self) -> bool:
+        return self.clock() < self.halted_until
+
+    # ---------------------------------------------------------------- decisions
+    def wait_time(self, now: Optional[float] = None) -> Tuple[float, str]:
+        """(seconds to wait before the next request, reason). reason: '', pace, window, penalty, retry."""
+        now = self.clock() if now is None else now
+        best, why = 0.0, ""
+        if self.blocked_until > now:
+            best, why = self.blocked_until - now, self.block_reason or "penalty"
+        for rule, windows in self.rules.items():
+            for w in windows:
+                ex = self._expiries(rule, w, now)
+                over = len(ex) - self.allowed(w) + 1
+                if over > 0 and ex[over - 1] - now > best:
+                    best, why = ex[over - 1] - now, "window"
+        if self.sent and self.sent[-1] + self.min_spacing - now > best:
+            best, why = self.sent[-1] + self.min_spacing - now, "pace"
+        return max(0.0, best), why if best > 0 else ""
+
+    def check_halt(self) -> None:
+        left = self.halted_until - self.clock()
+        if left > 0:
+            raise RateLimitHalted(f"The trade site said 'too many requests' {self.consecutive_429} times in a row, "
+                                  f"so PoeGoat paused {LABEL.get(self.kind, self.kind)} for "
+                                  f"{math.ceil(left / 60)} min to protect your account. Try again after that.")
+
+    def note_sent(self, now: Optional[float] = None) -> None:
+        self.sent.append(self.clock() if now is None else now)
+
+    # ---------------------------------------------------------------- feedback
+    def update(self, status: int, headers: Mapping[str, str], now: Optional[float] = None) -> RateLimitInfo:
+        now = self.clock() if now is None else now
         info = parse_rate_limit_headers(headers)
-        self.last_info = info
-        block = 0.0
-
-        # Pace: never faster than the tightest server window allows (period / hits), nor min_interval.
-        tight = [w.period / max(1, w.max_hits - self.safety_margin) for ws in info.rules.values() for w in ws
-                 if w.max_hits > 0]
-        self.interval = max([self.min_interval] + tight)
-
-        # Don't use the last slot of any window: wait out the window instead.
+        if info.policy:
+            self.policy = info.policy
+        if info.rules and any(info.rules.values()):
+            changed = info.rules != self.rules or not self.from_server
+            self.rules = {r: ws for r, ws in info.rules.items() if ws}
+            self.from_server = True
+            if changed:
+                applog.log.info("rate limit %s: server rules %s %s", self.kind, self.policy or "?",
+                                self._fmt_rules())
+        # Reconcile with the server's own count (it is the truth).
+        self.server_state = info.states
         for rule, states in info.states.items():
-            limits = info.rules.get(rule, [])
             for st in states:
-                lim = next((w for w in limits if w.period == st.period), None)
-                if lim and st.hits >= lim.max_hits - self.safety_margin:
-                    block = max(block, st.period)
-        block = max(block, info.active_restriction)
-
+                w = next((x for x in self.rules.get(rule, []) if x.period == st.period), None)
+                if w is None:
+                    continue
+                have = self.used(rule, w, now)
+                if st.hits > have:
+                    lst = [e for e in self.extra.get((rule, w.period), []) if e > now]
+                    lst += [now + w.period] * (st.hits - have)
+                    self.extra[(rule, w.period)] = lst
+        block, reason = 0.0, ""
+        if info.active_restriction > 0:
+            block, reason = info.active_restriction, "penalty"
         if status == 429:
             self.consecutive_429 += 1
+            told = max(info.retry_after or 0.0, info.active_restriction)
             backoff = min(MAX_BACKOFF, 10.0 * (2 ** (self.consecutive_429 - 1)))
-            block = max(block, info.retry_after or 0.0, backoff)
+            # Honour Retry-After/penalty; without either (or when it keeps happening) back off exponentially.
+            wait = told if told and self.consecutive_429 == 1 else max(told, backoff)
+            block, reason = max(block, wait), "retry"
+            applog.log.info("rate limit %s: 429 #%d, waiting %ss (retry-after %s, penalty %ss)", self.kind,
+                            self.consecutive_429, math.ceil(wait), info.retry_after, info.active_restriction)
             if self.consecutive_429 >= self.max_consecutive_429:
-                self.halted = True
+                self.halted_until = now + max(HALT_PAUSE, wait)
+                applog.log.info("rate limit %s: paused for %ss after %d 429s in a row", self.kind,
+                                math.ceil(self.halted_until - now), self.consecutive_429)
         else:
             if info.retry_after:
-                block = max(block, info.retry_after)
+                block, reason = max(block, info.retry_after), "retry"
             if 200 <= status < 300:
                 self.consecutive_429 = 0
-        if block > 0:
-            self.blocked_until = max(self.blocked_until, now + math.ceil(block))
+                self.halted_until = 0.0
+        if block > 0 and now + block > self.blocked_until:
+            self.blocked_until, self.block_reason = now + math.ceil(block), reason
+        self._log_transition(now)
         return info
 
     def reset_halt(self) -> None:
-        self.halted = False
+        self.halted_until = 0.0
         self.consecutive_429 = 0
+
+    # ---------------------------------------------------------------- reporting
+    def _fmt_rules(self) -> str:
+        return "; ".join(f"{r}: " + ", ".join(f"{w.max_hits}/{_period(w.period)}" for w in ws)
+                         for r, ws in self.rules.items())
+
+    def windows(self, now: Optional[float] = None) -> List[Dict[str, object]]:
+        now = self.clock() if now is None else now
+        out = []
+        for rule, ws in self.rules.items():
+            for w in ws:
+                out.append({"rule": rule, "period": w.period, "max": w.max_hits, "allowed": self.allowed(w),
+                            "used": self.used(rule, w, now)})
+        return out
+
+    def level(self, now: Optional[float] = None) -> str:
+        """ok | busy (a window ≥ half used) | full (must wait for a window) | penalty | paused."""
+        now = self.clock() if now is None else now
+        if now < self.halted_until:
+            return "paused"
+        if self.blocked_until > now:
+            return "penalty"
+        ws = self.windows(now)
+        if any(w["used"] >= w["allowed"] for w in ws):
+            return "full"
+        if any(w["used"] * 2 >= w["allowed"] and w["used"] > 0 for w in ws):
+            return "busy"
+        return "ok"
+
+    def _log_transition(self, now: float) -> None:
+        lvl = self.level(now)
+        if lvl != self._level:
+            used = ", ".join(f"{w['rule']} {w['used']}/{w['allowed']} per {_period(float(w['period']))}"
+                             for w in self.windows(now))
+            applog.log.info("rate limit %s: %s -> %s (%s)", self.kind, self._level, lvl, used or "no rules")
+            self._level = lvl
+
+    def snapshot(self, now: Optional[float] = None) -> Dict[str, object]:
+        now = self.clock() if now is None else now
+        ws = self.windows(now)
+        tight = max(ws, key=lambda w: (w["used"] / w["allowed"], -w["period"]), default=None)
+        wait, why = self.wait_time(now)
+        return {"kind": self.kind, "policy": self.policy, "level": self.level(now), "known": self.from_server,
+                "windows": ws, "tightest": tight, "wait_s": round(wait, 1), "wait_reason": why,
+                "consecutive_429": self.consecutive_429}
