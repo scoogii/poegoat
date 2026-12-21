@@ -55,12 +55,17 @@ for _s in STATS.values():
 
 
 def stat_value(item: Dict[str, Any], stat_id: str, parse_lines: ParseFn,
-               _cache: Optional[Dict[str, Dict[str, float]]] = None) -> Optional[float]:
+               _cache: Optional[Dict[str, Dict[str, float]]] = None,
+               include_pseudo: bool = False) -> Optional[float]:
     """Value of one trade stat id on an item, or None if we can't tell."""
     hit = _ID_INDEX.get(stat_id)
     if not hit or hit[0] not in _FROM_SCORER:
         return None
     key, scope = hit
+    if scope == "pseudo" and not include_pseudo:
+        # The site's pseudo totals count things we can't see in the mod text (live tests on
+        # v0.4.0/0.4.1 flagged valid listings). The site enforces them itself, so trust it.
+        return None
     cache = _cache if _cache is not None else {}
     if scope not in cache:
         groups = ALL_MOD_GROUPS if scope == "pseudo" else ("explicitMods",)
@@ -85,8 +90,12 @@ def _check(v: Optional[float], rng: Dict[str, Any]) -> Optional[bool]:
 
 
 def check_listing(query: Dict[str, Any], listing: Dict[str, Any], parse_lines: ParseFn,
-                  groups: Tuple[str, ...] = ("and", "count")) -> List[str]:
-    """Return human-readable failures (empty list = matches, as far as we can tell)."""
+                  groups: Tuple[str, ...] = ("and", "count", "not"), include_pseudo: bool = True) -> List[str]:
+    """Return human-readable failures (empty list = matches, as far as we can tell).
+
+    include_pseudo=True emulates the site (demo mock, tests). The live sanity check passes False:
+    the site's own pseudo totals can't be rebuilt exactly from mod text, so only explicit stats are checked.
+    """
     item = listing.get("item", listing) or {}
     q = query.get("query", query) or {}
     cache: Dict[str, Dict[str, float]] = {}
@@ -98,16 +107,21 @@ def check_listing(query: Dict[str, Any], listing: Dict[str, Any], parse_lines: P
         if g["type"] == "and":
             for f in filters:
                 rng = f.get("value") or {}
-                v = stat_value(item, f["id"], parse_lines, cache)
+                v = stat_value(item, f["id"], parse_lines, cache, include_pseudo)
                 if _check(v, rng) is False:
                     bound = f"≥ {rng['min']:g}" if rng.get("min") is not None else f"≤ {rng['max']:g}"
                     fails.append(f"{_label(f['id'])} {v:g} (needs {bound})")
+        elif g["type"] == "not":
+            for f in filters:
+                v = stat_value(item, f["id"], parse_lines, cache, include_pseudo)
+                if v and _check(v, f.get("value") or {}) is True:      # 0 = the item doesn't have it
+                    fails.append(f"has {_label(f['id'])} (excluded)")
         elif g["type"] == "count":
             need = (g.get("value") or {}).get("min")
             if need is None:
                 continue
             ok = sum(1 for f in filters
-                     if _check(stat_value(item, f["id"], parse_lines, cache), f.get("value") or {}) is not False)
+                     if _check(stat_value(item, f["id"], parse_lines, cache, include_pseudo), f.get("value") or {}) is not False)
             if ok < need:
                 fails.append(f"only {ok} of the 'at least {need:g}' stats")
     return fails

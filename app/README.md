@@ -57,31 +57,42 @@ py main.py
 
 ## 3. Find upgrades (Trade Finder)
 
-![Trade Finder: a slot picked, stats prefilled](screenshots/02-trade-form.png)
+![Trade Finder, cleared](screenshots/02-trade-cleared.png)
+
+The Trade Finder is laid out like the official trade site (pathofexile.com/trade2), in PoeGoat's colours.
 
 1. Go to **Trade Finder**. You can also click **Find upgrade →** on any slot on the Character page.
-2. **Start from your build:** click a slot (Helmet … Ring 1, Ring 2, Weapon, Offhand). The stats that slot needs are filled in as chips, each with a one-line *why* (for example "keeps lightning at 75% when you swap out your current belt"). Small badges flag slots worth a look: **↑** similar builds have more life there, **res** your item there holds a resistance cap, **empty** nothing equipped.
-3. Adjust the **stat chips**: type a minimum in a chip, **×** removes it, **+ Add stat** finds any other stat (common ones for the slot come first). Dashed chips are *nice to have*: listings need at least one of them. **Match all / At least N** sits beside them.
-4. **Keep my resistances capped** (on by default) adds the resistance minimums a replacement needs so no resistance drops below its cap.
-5. Set the **Budget**. "ex (any currency)" counts every listing at the trade site's exchange rates; "exalted only" skips listings priced in divine or chaos. The ≈ conversion shows next to it. Rarity, corruption, item level, "wearable at my level", explicit mods and open affixes are under **More filters**.
-6. Or type a **quick request** at the top (press **/**), for example `ring with life and chaos res under 50 ex` or `helm 90+ hp, light res 30, 2 div`, and press **Enter**.
-7. Press **Find upgrades** (or **Enter**). The 10 cheapest matches are fetched and scored first; **Load more** (or scrolling down) fetches 10 more, up to **Settings → Results per search** (20).
+2. **Search bar:** type an item name (base types like *Amethyst Ring*, and unique names from poe.ninja) and pick it from the list, or choose an **Item Category**. Press **/** to jump to the box. **Type it instead…** swaps the box for a quick request in your own words, for example `ring with life and chaos res under 50 ex` or `helm 90+ hp, light res 30, 2 div`.
+3. **Filters** sit in sections like on the trade site: **Type Filters** (rarity, item level, quality), **Equipment / Requirements** (required level, with a **Wearable at my level** link, and corrupted yes/no/any), **Stat Filters** and **Trade Filters** (instant buyout or any, buyout price min/max with a currency, collapse listings by account). Click a section header to open or close it; a number shows how many filters it holds. **Hide filters** folds them all away.
+4. **Stat Filters** work like the trade site's: each group is **And** (every stat), **Count** (at least N of them) or **Not** (none of them). Each row has a tick box, the stat, **min** and **max** and **×**. **+ Add Stat Filter** finds any stat (common ones for the category come first); **+ Add group** adds another group.
+
+   ![Fill from my build](screenshots/02a-trade-fill-from-build.png)
+
+5. **Fill from my build ▾** (in the Stat Filters header) lists your gear slots. Small badges flag slots worth a look: **↑** similar builds have more life there, **res** your item there holds a resistance cap, **empty** nothing equipped. Your blockers are listed at the top. Picking a slot fills in the stats that slot needs as ordinary rows; point at the small **ⓘ** to see why each is there (for example "keeps lightning at 75% when you swap out your current belt"). Listings are then scored against that slot (**vs your Ring 2**).
+
+   ![Stat filters filled from Ring 2](screenshots/02b-trade-stat-filters.png)
+
+6. **Keep my resistances capped** (in the Stat Filters header, on by default) adds the resistance minimums a replacement needs so no resistance drops below its cap.
+7. Press **Search** (or **Enter**). The 10 cheapest matches are fetched and scored first; **Load more** (or scrolling down) fetches 10 more, up to **Settings → Results per search** (20). Nothing searches until you press it.
+8. **Clear** empties every filter in one go; the toast's **Undo** puts them back. Your results stay until the next search. If a search is running, Clear cancels it first.
 
 ![Trade Finder results](screenshots/03-trade-results-expanded.png)
 
-Each card shows the **score (0–10)**, the price, which item it would replace (**vs Ring 2 …**), the key changes as coloured chips (+27 chaos res, −5 life) and whether it **keeps res capped ✓** or what it breaks. Click a card to see every reason. **Sort** by score, price or score per ex; **Hide failing** and **Only upgrades** filter the list. If every listing breaks a cap, a banner offers the exact fix ("Add Cold res ≥ 17") in one click.
+Each listing looks like the item's in-game tooltip: the name and base in its rarity colour, then implicit, rune and explicit mods, with the asking price, when it was listed and the buttons on the right. PoeGoat's part is the strip on top: the **score (0–10)**, which item it would replace (**vs Ring 2: …**), the key changes (+27 chaos res, −5 life) and whether it keeps your **res capped ✓**. Click anywhere on a card (or **Why**) to see every reason. Above the list: **Showing 10 of 1,667**, **Sort** by score, price or score per ex, **Hide failing** and **Only upgrades**. If every listing breaks a cap, a banner offers the exact fix ("Add Cold res ≥ 17") in one click.
 
-Click **Open on trade site** on the item you like. You land on the trade site, already filtered to that seller and your stats. Click **Travel to Hideout** there yourself. **+ Plan** adds it to the what-if plan.
+Click **Open on trade site** on the item you like. You land on the trade site, already filtered to that seller and your stats. Click **Travel to Hideout** there yourself. **+ Plan** adds it to the what-if plan; **Copy** copies its link.
 
-**Cancel:** while a search runs, the button turns into **Cancel** (or press **Esc**). It stops at once and keeps whatever was already scored. Starting a new search cancels the old one.
+**Cancel:** while a search runs, **Search** turns into **Cancel** (or press **Esc**). It stops at once and keeps whatever was already scored. Starting a new search cancels the old one.
 
-![A search waiting for the trade site's limit, with Cancel](screenshots/02b-trade-running.png)
+![A search waiting for the trade site's limit, with Cancel](screenshots/02c-trade-running.png)
 
-**Trade budget:** the small meter shows how much of the trade site's limit is used ("Searches: 3/4 per 10s · fetches ok"). PoeGoat reads the site's rate-limit headers, stays under 80% of every limit, and queues every request (yours and Ask Claude's) in one line. A countdown appears only when it actually has to wait. The same search, a recent search or Load more within 5 minutes makes no new requests (**Recent searches** under the form re-runs one with a click).
+**Trade budget:** the small meter at the right of the results bar shows how much of the trade site's limit is used ("Searches: 3/4 per 10s · fetches ok"). PoeGoat reads the site's rate-limit headers, stays under 80% of every limit, and queues every request (yours and Ask Claude's) in one line. A countdown appears only when it actually has to wait. The same search, a recent search or Load more within 5 minutes makes no new requests (**Recent ▾** in the search bar re-runs one with a click).
 
-Other buttons:
+Other buttons, at the bottom of the filters:
 - **Copy trade link** copies a ready-made trade-site link for your search, so you can paste it into Discord or your browser.
-- **Open on trade site** (under the form) opens the whole search.
+- **Open on trade site** opens the whole search.
+
+In a smaller window the search bar wraps onto two lines and the filter sections stack ([screenshot](screenshots/02b-trade-stat-filters-narrow.png)).
 
 **The app never buys, whispers or travels for you.** It doesn't even keep the buy tokens the trade site sends.
 

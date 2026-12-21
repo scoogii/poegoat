@@ -37,12 +37,17 @@ const backend = {
 };
 
 /* ---------------------------------------------------------------- toasts */
-function toast(title, msg = '', type = 'info', ms = 5000, key = null){
+/* action: {label, fn} adds a button (e.g. Undo) that runs fn and closes the toast. */
+function toast(title, msg = '', type = 'info', ms = 5000, key = null, action = null){
   const box = $('#toasts');
-  if (key) { const old = box.querySelector(`[data-key="${key}"]`); if (old) { old.querySelector('b').textContent = title; old.querySelector('span').textContent = msg; return old; } }
+  if (key) { const old = box.querySelector(`[data-key="${key}"]`);
+    if (old && action) old.remove();
+    else if (old) { old.querySelector('b').textContent = title; old.querySelector('span').textContent = msg; return old; } }
   const t = document.createElement('div'); t.className = 'toast ' + type; if (key) t.dataset.key = key;
-  t.innerHTML = `<div><b></b><span></span></div><button class="x" aria-label="Dismiss">✕</button>`;
+  t.setAttribute('role', 'status');
+  t.innerHTML = `<div><b></b><span></span></div>${action ? '<button type="button" class="btn btn-sm toast-act"></button>' : ''}<button type="button" class="x" aria-label="Dismiss">✕</button>`;
   t.querySelector('b').textContent = title; t.querySelector('span').textContent = msg;
+  if (action) { const b = t.querySelector('.toast-act'); b.textContent = action.label; b.onclick = () => { t.remove(); action.fn(); }; }
   t.querySelector('.x').onclick = () => t.remove();
   box.appendChild(t); if (ms) setTimeout(() => t.remove(), ms); return t;
 }
@@ -87,6 +92,7 @@ async function signOut(){
 function setSyncMeta(){
   const s = S.state.settings;
   $('#sync-meta').textContent = s.last_synced ? `Synced ${ago(s.last_synced)} · ${s.last_sync_source === 'account' ? 'account' : 'PoB'}` : 'Never synced';
+  $('#btn-sync').title = $('#sync-meta').textContent + ' (Ctrl+R)';                // the line hides in a narrow window
 }
 
 /* ---------------------------------------------------------------- routing */
@@ -174,151 +180,270 @@ function statRow(s, withRefs = true){
 }
 
 /* ---------------------------------------------------------------- trade finder
-   Start from the build: slot chips (badges from the scorer) prefill stat chips with a one-line "why".
-   Searches run only on Enter / "Find upgrades"; the same button cancels. Esc cancels too. */
+   Laid out like the PoE2 trade site: a search bar (item name, category, Clear, Show/Hide filters, Search),
+   collapsible filter sections, then tooltip-shaped listings with PoeGoat's score strip.
+   The filters live in T.f (plain data, see filters.js). Edits only change T.f: nothing searches until
+   Search / Enter. The Search button turns into Cancel while a search runs; Esc cancels too. */
 const SLOT_MAP = {'Ring 1': 'ring1', 'Ring 2': 'ring2', 'Amulet': 'amulet', 'Belt': 'belt', 'Helmet': 'helmet', 'Body Armour': 'body', 'Gloves': 'gloves', 'Boots': 'boots', 'Weapon 1': 'weapon', 'Weapon 1 Swap': 'weapon', 'Weapon 2': 'offhand'};
 const slotKey = s => SLOT_MAP[s];
-const T = {picker: null, chip: null, stats: [], job: null, running: false, results: null, lastJob: null, sort: 'score',
-  hideFail: false, onlyUp: false, recent: [], budget: null, userScrolled: false, autoMore: false, parseTimer: null, budgetTimer: null};
+const T = {f: TF.emptyFilters(), open: new Set(), picker: null, items: null, job: null, running: false, results: null, lastJob: null,
+  sort: 'score', hideFail: false, onlyUp: false, recent: [], budget: null, userScrolled: false, autoMore: false, parseTimer: null,
+  budgetTimer: null, typeit: false};
 let tradeInit = false;
-function renderTradeIfNeeded(){ if (!tradeInit) T.ready = initTrade(); else { refreshBudget(); loadRecent(); } }
+function renderTradeIfNeeded(){ if (!tradeInit) T.ready = initTrade(); else { refreshBudget(); } }
 const waitTrade = () => T.ready || Promise.resolve();
 const statDef = k => S.state.stats.find(s => s.key === k) || {key: k, label: k, short: k, unit: ''};
-const slotDef = () => S.state.slots.find(s => s.key === $('#f-slot').value) || S.state.slots[0];
+const slotDef = k => S.state.slots.find(s => s.key === (k || T.f.slot)) || S.state.slots[0];
 const chipDef = k => ((T.picker && T.picker.chips) || []).find(c => c.key === k);
+const myLevel = () => (S.character && S.character.level) || (T.picker && T.picker.level) || null;
+const SEC_TITLES = {type: 'Type Filters', req: 'Equipment / Requirements', stats: 'Stat Filters', trade: 'Trade Filters'};
+const GROUP_HINT = {and: 'every stat must match', count: 'of these must match', not: 'none of these may match'};
 
 async function initTrade(){
   tradeInit = true;
-  const sel = $('#f-slot'); const groups = {};
+  const sel = $('#f-slot'), groups = {};
   S.state.slots.forEach(s => (groups[s.group] = groups[s.group] || []).push(s));
-  sel.innerHTML = Object.entries(groups).map(([g, list]) => `<optgroup label="${esc(g)}">${list.map(s => `<option value="${s.key}">${esc(s.label)}</option>`).join('')}</optgroup>`).join('');
-  sel.onchange = () => { T.chip = null; const keep = slotDef().stats; T.stats = T.stats.filter(x => keep.includes(x.key) || x.min != null); renderForm(); };
-  $('#f-match').onchange = () => { $('#f-count').hidden = $('#f-match').value !== 'count'; };
+  sel.innerHTML = Object.entries(groups).map(([g, list]) => g === 'Any' ? list.map(s => `<option value="${s.key}">Any category</option>`).join('')
+    : `<optgroup label="${esc(g)}">${list.map(s => `<option value="${s.key}">${esc(s.label)}</option>`).join('')}</optgroup>`).join('');
+  sel.onchange = () => { T.f.slot = sel.value;
+    if (T.f.slot !== 'any' && (T.f.base_type || T.f.name) && itemSlot() !== T.f.slot) T.f.base_type = T.f.name = null;   // the name no longer fits
+    const c = Object.values(SLOT_MAP).map(chipDef).find(c => c && c.scorer_slot === T.f.target_slot);
+    if (T.f.target_slot && (!c || c.trade_slot !== T.f.slot)) T.f.target_slot = null;
+    renderFilters(); };
+  // static filter inputs: [data-f] = a key of T.f
+  $$('#filters [data-f]').forEach(el => el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => setField(el)));
+  $$('.fsec-toggle').forEach(b => b.onclick = () => { const k = b.closest('.fsec').dataset.sec; T.open.has(k) ? T.open.delete(k) : T.open.add(k); applySections(); });
   $('#trade-form').onsubmit = e => { e.preventDefault(); T.running ? cancelSearch() : startSearch(); };
-  $('#btn-cancel').onclick = () => cancelSearch();
+  $('#btn-clear').onclick = () => clearFilters();
+  $('#btn-filters').onclick = () => showFilters($('#filters').hidden);
+  $('#btn-add-group').onclick = () => { T.f = TF.addGroup(T.f); renderGroups(); $$('#stat-groups .sgroup').pop().querySelector('[data-gtype]').focus(); };
+  $('#btn-mylevel').onclick = () => { const l = myLevel(); if (!l) { toast('No level yet', 'Sync your character first.', 'info', 3000); return; } T.f.req_level_max = l; renderFilters(); };
+  $('#btn-typeit').onclick = () => setTypeit(!T.typeit, true);
+  $('#sb-picked-x').onclick = () => { T.f.base_type = T.f.name = null; if (T.f.rarity === 'unique') T.f.rarity = 'any'; renderFilters(); $('#item-search').focus(); };
   $('#req-text').addEventListener('input', () => { clearTimeout(T.parseTimer); T.parseTimer = setTimeout(() => parseText(false), 450); });
   $('#req-text').addEventListener('keydown', async e => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(T.parseTimer); if (await parseText(true)) startSearch(); } });
-  ['#f-price', '#f-currency'].forEach(s => $(s).addEventListener('input', budgetConv));
-  ['#f-rarity', '#f-ilvl', '#f-instant', '#f-reqlvl', '#f-corrupt', '#f-explicit', '#f-openpre', '#f-opensuf'].forEach(s => $(s).addEventListener('change', moreSummary));
-  $('#btn-copylink').onclick = async () => { try { const p = await backend.call('preview_query', {request: readForm()}); copy(p.link, 'Trade link copied'); } catch (e) { toast('Check the form', e.message, 'error'); } };
-  $('#btn-opensearch').onclick = async () => { try { const p = await backend.call('preview_query', {request: readForm()}); toast(await backend.call('open_link', {url: p.link}), '', 'ok', 3000); } catch (e) { toast('Check the form', e.message, 'error'); } };
-  wireTypeahead();
+  $('#btn-copylink').onclick = async () => { try { const p = await backend.call('preview_query', {request: readForm()}); copy(p.link, 'Trade link copied'); } catch (e) { toast('Check the filters', e.message, 'error'); } };
+  $('#btn-opensearch').onclick = async () => { try { const p = await backend.call('preview_query', {request: readForm()}); toast(await backend.call('open_link', {url: p.link}), '', 'ok', 3000); } catch (e) { toast('Check the filters', e.message, 'error'); } };
+  $('#r-sort').onchange = e => { T.sort = e.target.value; renderResults(); };
+  $('#r-hidefail').onchange = e => { T.hideFail = e.target.checked; renderResults(); };
+  $('#r-onlyup').onchange = e => { T.onlyUp = e.target.checked; renderResults(); };
+  $('#results').addEventListener('click', resultClick);
+  menu($('#btn-fill'), $('#fill-menu'), renderFillMenu);
+  menu($('#btn-recent'), $('#recent-menu'), () => loadRecent());
+  typeahead($('#item-search'), $('#item-list'), itemMatches, pickItem, loadItems);
   $('#content').addEventListener('wheel', () => { T.userScrolled = true; }, {passive: true});
   $('#content').addEventListener('keydown', e => { if (['PageDown', 'ArrowDown', 'End', ' '].includes(e.key)) T.userScrolled = true; });
+  showFilters(localStorage.getItem('tf.filtersHidden') !== '1', false);
   try { T.picker = await backend.call('slot_picker'); } catch (_) { T.picker = {chips: []}; }
-  renderSlotChips();
   const last = S.state.settings.last_request;
-  if (last) applyRequest(last);
-  else { const c = (T.picker.chips || []).find(c => c.badge && !c.disabled) || chipDef('ring1'); if (c) pickChip(c.key, true); else { $('#f-slot').value = 'ring'; renderForm(); } }
-  budgetConv(); moreSummary();
+  if (last) applyRequest(last); else renderFilters(true);
   if (!T.results) renderResults();
-  loadPlan(); loadRecent(); refreshBudget();
+  loadPlan(); refreshBudget();
   clearInterval(T.budgetTimer); T.budgetTimer = setInterval(() => { if (S.page === 'trade' && !T.running) refreshBudget(); }, 4000);
 }
-
-/* ------------------------------ slot chips */
-function renderSlotChips(){
-  const p = T.picker || {chips: []}, box = $('#slot-chips');
-  if (!p.chips.length) { box.innerHTML = `<div class="muted" style="font-size:13px">${p.has_build === false ? 'Paste your PoB code (Sync character) to get slot suggestions.' : 'No build data.'}</div>`; return; }
-  box.innerHTML = p.chips.map(c => `<button type="button" role="radio" aria-checked="${T.chip === c.key}" class="slot-chip${T.chip === c.key ? ' on' : ''}" data-chip="${c.key}" ${c.disabled ? 'aria-disabled="true"' : ''}
-      title="${esc(c.disabled || ((c.current ? 'Now: ' + c.current : 'Empty slot') + (c.badge ? '\n' + c.badge.title : '')))}">${esc(c.label)}${c.badge ? `<i class="badge b-${c.badge.kind}">${esc(c.badge.text)}</i>` : ''}</button>`).join('');
-  $$('[data-chip]', box).forEach(b => b.onclick = () => pickChip(b.dataset.chip));
-  const bl = (p.blockers || []);
-  $('#slot-blockers').innerHTML = bl.length ? `<span class="tag tag-bad" title="${esc(bl.join('\n'))}">${bl.length} blocker${bl.length > 1 ? 's' : ''}</span>` : '';
+function showFilters(on, save = true){
+  $('#filters').hidden = !on; const b = $('#btn-filters'); b.textContent = on ? 'Hide filters' : 'Show filters'; b.setAttribute('aria-expanded', on);
+  if (save) { try { localStorage.setItem('tf.filtersHidden', on ? '0' : '1'); } catch (_) {} }
 }
-function pickChip(key, quiet){
+function setTypeit(on, focus){
+  T.typeit = on; $('#item-search').hidden = on; $('#req-text').hidden = !on; $('#sb-picked').hidden = on || !(T.f.base_type || T.f.name);
+  const b = $('#btn-typeit'); b.textContent = on ? 'Search by item name' : 'Type it instead…'; b.setAttribute('aria-pressed', on);
+  $('#parse-notes').hidden = !on || !$('#parse-notes').textContent;
+  if (focus) (on ? $('#req-text') : $('#item-search')).focus();
+}
+
+/* ------------------------------ filters <-> T.f */
+function setField(el){
+  const k = el.dataset.f;
+  T.f[k] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? (el.value === '' ? null : Number(el.value)) : el.value;
+  updateCounts(); if (k === 'price_max' || k === 'currency') budgetConv();
+}
+/* Draws T.f into the form. autoOpen: sections with active filters open, empty ones close (after Clear, Fill, a recent search). */
+function renderFilters(autoOpen){
+  const f = T.f;
+  $('#f-slot').value = f.slot;
+  $$('#filters [data-f]').forEach(el => { const v = f[el.dataset.f]; if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? ''; });
+  const picked = f.name ? `${f.name}${f.base_type ? ' · ' + f.base_type : ''}` : f.base_type;
+  const lvl = myLevel(); $('#btn-mylevel').textContent = lvl ? `Wearable at my level (${lvl})` : 'Wearable at my level';
+  $('#sb-picked-text').textContent = picked || ''; $('#sb-picked').hidden = T.typeit || !picked;
+  $('#item-search').placeholder = picked ? '' : 'Search items…';
+  const tp = $('#target-pill');
+  tp.hidden = !f.target_slot;
+  if (f.target_slot) { tp.innerHTML = `vs your ${esc(f.target_slot)}<button type="button" class="x" aria-label="Stop comparing with your ${esc(f.target_slot)}" title="Score against the best slot instead">×</button>`;
+    tp.querySelector('button').onclick = () => { T.f.target_slot = null; renderFilters(); }; }
+  renderGroups();
+  if (autoOpen) T.open = new Set(TF.openSections(f));
+  updateCounts(); budgetConv();
+}
+function updateCounts(){
+  const c = TF.sectionCounts(T.f);
+  $$('.fsec').forEach(sec => { const k = sec.dataset.sec, n = c[k] || 0, badge = sec.querySelector('.count');
+    badge.hidden = !n; badge.textContent = n; sec.querySelector('.fsec-toggle').setAttribute('aria-label', `${SEC_TITLES[k]}${n ? `, ${n} active` : ''}`); });
+  applySections();
+}
+function applySections(){
+  $$('.fsec').forEach(sec => { const on = T.open.has(sec.dataset.sec);
+    sec.classList.toggle('open', on); sec.querySelector('.fsec-toggle').setAttribute('aria-expanded', on); sec.querySelector('.fsec-body').hidden = !on; });
+}
+function readForm(){ return TF.toRequest(T.f); }
+function applyRequest(r, why){ T.f = TF.fromRequest(r, why); renderFilters(true); }
+
+/* ------------------------------ stat filter groups */
+function whyIcon(why, label){
+  return `<button type="button" class="why-i" data-tip="${esc(why)}" aria-label="Why ${esc(label)}: ${esc(why)}">i</button>`;
+}
+function renderGroups(){
+  const box = $('#stat-groups'), many = T.f.groups.length > 1;
+  box.innerHTML = T.f.groups.map((g, gi) => {
+    const n = gi + 1;
+    const rows = g.stats.map((s, si) => { const d = statDef(s.key), on = s.enabled !== false, id = `${gi}:${si}`;
+      return `<div class="srow${on ? '' : ' off'}"><input type="checkbox" ${on ? 'checked' : ''} data-on="${id}" aria-label="Use ${esc(d.label)}">
+        <span class="sname"><span class="sname-t" title="${esc(d.label)}">${esc(d.label)}</span>${s.why ? whyIcon(s.why, d.label) : ''}</span>
+        <input type="number" step="any" placeholder="min" value="${s.min ?? ''}" data-min="${id}" aria-label="${esc(d.label)} min">
+        <input type="number" step="any" placeholder="max" value="${s.max ?? ''}" data-max="${id}" aria-label="${esc(d.label)} max">
+        <button type="button" class="icon-x" data-rm="${id}" aria-label="Remove ${esc(d.label)}" title="Remove">×</button></div>`; }).join('');
+    return `<div class="sgroup" role="group" aria-label="Stat group ${n}">
+      <div class="sgroup-head"><select class="sel-sm" data-gtype="${gi}" aria-label="Stat group ${n} type">${TF.GROUP_TYPES.map(t => `<option value="${t}" ${t === g.type ? 'selected' : ''}>${t === 'and' ? 'And' : t === 'count' ? 'Count' : 'Not'}</option>`).join('')}</select>
+        ${g.type === 'count' ? `<label class="cnt">at least <input type="number" min="1" value="${g.min ?? 1}" data-gmin="${gi}" aria-label="Stat group ${n}: at least how many"></label>` : ''}
+        <span class="ghint">${GROUP_HINT[g.type]}</span>
+        ${many ? `<button type="button" class="link-btn danger" data-grm="${gi}" aria-label="Remove stat group ${n}">Remove group</button>` : ''}</div>
+      ${rows}
+      <div class="add-stat"><input type="text" placeholder="+ Add Stat Filter" data-add="${gi}" aria-label="Add a stat filter to group ${n}" role="combobox" aria-expanded="false" aria-controls="stat-ta-${gi}" aria-autocomplete="list">
+        <ul class="typeahead" id="stat-ta-${gi}" role="listbox" aria-label="Stats" hidden></ul></div></div>`; }).join('');
+  const at = el => el.split(':').map(Number);
+  $$('[data-on]', box).forEach(c => c.onchange = () => { const [g, s] = at(c.dataset.on); T.f.groups[g].stats[s].enabled = c.checked; c.closest('.srow').classList.toggle('off', !c.checked); updateCounts(); });
+  $$('[data-min]', box).forEach(i => i.oninput = () => { const [g, s] = at(i.dataset.min); T.f.groups[g].stats[s].min = i.value === '' ? null : Number(i.value); });
+  $$('[data-max]', box).forEach(i => i.oninput = () => { const [g, s] = at(i.dataset.max); T.f.groups[g].stats[s].max = i.value === '' ? null : Number(i.value); });
+  $$('[data-rm]', box).forEach(b => b.onclick = () => { const [g, s] = at(b.dataset.rm); T.f = TF.removeStat(T.f, g, s); renderGroups(); updateCounts(); $(`[data-add="${g}"]`).focus(); });
+  $$('[data-gtype]', box).forEach(s => s.onchange = () => { T.f = TF.setGroupType(T.f, +s.dataset.gtype, s.value); renderGroups(); $(`[data-gtype="${s.dataset.gtype}"]`).focus(); });
+  $$('[data-gmin]', box).forEach(i => i.oninput = () => { T.f.groups[+i.dataset.gmin].min = i.value === '' ? null : Number(i.value); });
+  $$('[data-grm]', box).forEach(b => b.onclick = () => { T.f = TF.removeGroup(T.f, +b.dataset.grm); renderGroups(); updateCounts(); });
+  $$('[data-add]', box).forEach(inp => { const gi = +inp.dataset.add;
+    typeahead(inp, inp.nextElementSibling, q => statMatches(q, gi), it => { T.f = TF.addStat(T.f, gi, it.key); renderGroups(); updateCounts();
+      const rows = $$(`[data-min^="${gi}:"]`); if (rows.length) rows[rows.length - 1].focus(); }); });
+}
+function statMatches(q, gi){
+  const have = new Set(T.f.groups[gi].stats.map(s => s.key)), common = slotDef().stats || [];
+  const pool = S.state.stats.filter(s => !have.has(s.key));
+  const items = q ? pool.filter(s => (s.label + ' ' + (s.short || '') + ' ' + s.key.replace(/_/g, ' ')).toLowerCase().includes(q))
+                      .sort((a, b) => (common.includes(b.key) - common.includes(a.key)))
+                  : pool.filter(s => common.includes(s.key));
+  return items.map(s => ({key: s.key, html: `${esc(s.label)}${common.includes(s.key) ? '<span class="dim"> · common here</span>' : ''}`}));
+}
+/* ensure a minimum in the first And group (the "keep res capped" fix button) */
+function ensureMin(key, min, why){
+  let gi = T.f.groups.findIndex(g => g.type === 'and'); if (gi < 0) { T.f = TF.addGroup(T.f, 'and'); gi = T.f.groups.length - 1; }
+  const have = T.f.groups[gi].stats.find(s => s.key === key);
+  if (have) { have.min = Math.max(have.min || 0, min); have.enabled = true; } else T.f.groups[gi].stats.push({key, min, max: null, enabled: true, why});
+}
+
+/* ------------------------------ typeahead + menus (shared) */
+function typeahead(inp, list, source, pick, onFirstFocus){
+  let idx = 0, items = [];
+  const mark = () => { $$('li[data-i]', list).forEach((li, i) => { li.classList.toggle('on', i === idx); li.setAttribute('aria-selected', i === idx); });
+    inp.setAttribute('aria-activedescendant', items.length ? `${list.id}-o${idx}` : ''); };
+  const hide = () => { list.hidden = true; inp.setAttribute('aria-expanded', 'false'); inp.removeAttribute('aria-activedescendant'); };
+  const show = async () => {
+    if (onFirstFocus) { await onFirstFocus(); onFirstFocus = null; }
+    const q = inp.value.trim().toLowerCase();
+    items = source(q).slice(0, 10); idx = 0;
+    if (!items.length && !q) { hide(); return; }
+    list.innerHTML = items.map((it, i) => `<li role="option" id="${list.id}-o${i}" data-i="${i}">${it.html}</li>`).join('') || '<li class="dim" role="option" aria-disabled="true">No match</li>';
+    list.hidden = false; inp.setAttribute('aria-expanded', 'true'); mark();
+    $$('li[data-i]', list).forEach(li => li.onmousedown = e => { e.preventDefault(); choose(+li.dataset.i); });
+  };
+  const choose = i => { const it = items[i]; if (!it) return; inp.value = ''; hide(); pick(it); };
+  inp.addEventListener('focus', show); inp.addEventListener('input', show); inp.addEventListener('blur', () => setTimeout(hide, 120));
+  inp.addEventListener('keydown', e => {
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !list.hidden && items.length) { e.preventDefault(); idx = (idx + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length; mark(); }
+    else if (e.key === 'Enter' && inp.value.trim() && !list.hidden) { e.preventDefault(); if (items[idx]) choose(idx); }   // empty box: Enter searches
+    else if (e.key === 'Escape' && !list.hidden) { e.stopPropagation(); hide(); }
+  });
+}
+const MENUS = [];
+function menu(btn, box, onOpen){
+  const close = (focusBtn) => { box.hidden = true; btn.setAttribute('aria-expanded', 'false'); if (focusBtn) btn.focus(); };
+  const open = async () => { MENUS.forEach(m => m.close()); if (onOpen) await onOpen(); box.hidden = false; btn.setAttribute('aria-expanded', 'true');
+    const first = box.querySelector('[role=menuitem]:not([aria-disabled=true])'); if (first) first.focus(); };
+  btn.onclick = () => box.hidden ? open() : close();
+  box.addEventListener('keydown', e => {
+    const items = $$('[role=menuitem]', box), i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]; if (n) n.focus(); }
+    else if (e.key === 'Escape') { e.stopPropagation(); close(true); }
+    else if (e.key === 'Tab') close();
+  });
+  box.addEventListener('click', e => { if (e.target.closest('[role=menuitem]')) close(); });
+  document.addEventListener('mousedown', e => { if (!box.hidden && !box.contains(e.target) && !btn.contains(e.target)) close(); });
+  MENUS.push({close, isOpen: () => !box.hidden});
+}
+function closeMenus(){ const open = MENUS.filter(m => m.isOpen()); open.forEach(m => m.close()); return open.length > 0; }
+
+/* ------------------------------ item search (base types + unique names) */
+async function loadItems(){ if (T.items) return; try { T.items = await backend.call('item_names'); } catch (_) { T.items = {bases: [], uniques: []}; } }
+function itemSlot(){ const it = T.items && (T.f.name ? T.items.uniques.find(u => u.name === T.f.name) : T.items.bases.find(b => b.name === T.f.base_type)); return it ? it.slot : null; }
+function itemMatches(q){
+  if (!q || !T.items) return [];
+  const score = n => { const l = n.toLowerCase(); return l.startsWith(q) ? 0 : l.includes(' ' + q) ? 1 : l.includes(q) ? 2 : 9; };
+  const u = T.items.uniques.map(x => ({...x, kind: 'unique', s: score(x.name)})), b = T.items.bases.map(x => ({...x, kind: 'base', s: score(x.name)}));
+  return [...u, ...b].filter(x => x.s < 9).sort((a, c) => a.s - c.s || (a.kind === 'unique' ? -1 : 1) - (c.kind === 'unique' ? -1 : 1) || a.name.localeCompare(c.name))
+    .map(x => ({...x, html: `<span class="${x.kind === 'unique' ? 'rar-u' : ''}">${esc(x.name)}</span> <span class="dim">${x.kind === 'unique' ? 'Unique · ' + esc(x.base) : esc(slotDef(x.slot).label)}</span>`}));
+}
+function pickItem(it){
+  if (it.kind === 'unique') { T.f.name = it.name; T.f.base_type = it.base || null; T.f.rarity = 'unique'; }
+  else { T.f.base_type = it.name; T.f.name = null; if (T.f.rarity === 'unique') T.f.rarity = 'any'; }
+  if (T.f.slot !== it.slot) { T.f.slot = it.slot; T.f.target_slot = null; }
+  renderFilters(); updateCounts();
+}
+
+/* ------------------------------ fill from my build */
+function renderFillMenu(){
+  const p = T.picker || {chips: []}, m = $('#fill-menu'), bl = p.blockers || [];
+  const note = bl.length ? `<div class="menu-note"><b>${bl.length} blocker${bl.length > 1 ? 's' : ''}</b>${bl.map(b => `<div>${esc(b)}</div>`).join('')}</div>` : '';
+  m.innerHTML = note + (p.chips.length ? p.chips.map(c => {
+    const sub = c.disabled || (c.current ? c.current : 'empty slot');
+    const tip = c.disabled || ((c.current ? 'Now: ' + c.current : 'Empty slot') + (c.badge ? '. ' + c.badge.title : ''));
+    return `<button type="button" role="menuitem" class="menu-item" data-chip="${c.key}" ${c.disabled ? 'aria-disabled="true"' : ''} aria-label="${esc(c.label + ': ' + tip)}" title="${esc(tip)}">
+      <span class="mi-main">${esc(c.label)}${c.badge ? `<i class="badge b-${c.badge.kind}" aria-hidden="true">${esc(c.badge.text)}</i>` : ''}</span><span class="mi-sub">${esc(sub)}</span></button>`; }).join('')
+    : `<div class="menu-note">${p.has_build === false ? 'Paste your PoB code (Sync character) to fill filters from your build.' : 'No build data.'}</div>`);
+  $$('[data-chip]', m).forEach(b => b.onclick = () => fillFromBuild(b.dataset.chip));
+}
+function fillFromBuild(key){
   const c = chipDef(key); if (!c) return;
-  if (c.disabled) { if (!quiet) toast(c.label, c.disabled, 'info', 4000); return; }
-  T.chip = key; $('#f-slot').value = c.trade_slot;
-  const why = c.why || {};
-  T.stats = ((c.request && c.request.stats) || []).map(s => ({...s, why: why[s.key] || ''}));
-  $('#f-match').value = 'all'; $('#f-count').hidden = true;
-  renderForm();
+  if (c.disabled) { toast(c.label, c.disabled, 'info', 4000); return; }
+  const prev = TF.clone(T.f);
+  T.f = TF.fillFromChip(T.f, c, myLevel()); renderFilters(true);
+  if (S.page === 'trade') $('#btn-fill').focus();                  // the menu item that had focus is gone
+  const n = T.f.groups.reduce((a, g) => a + g.stats.length, 0);
+  toast(`Filled from your ${c.label}`, `${n} stat filter${n === 1 ? '' : 's'}. Point at ⓘ to see why.`, 'info', 6000, 'fill',
+    {label: 'Undo', fn: () => { T.f = prev; renderFilters(true); }});
 }
-function pickChipByScorer(slot){ const k = slotKey(slot); if (k) pickChip(k); }
+function pickChipByScorer(slot){ const k = slotKey(slot); if (k) fillFromBuild(k); }
 
-/* ------------------------------ stat chips */
-function renderForm(){
-  renderSlotChips();
-  const c = chipDef(T.chip);
-  $('#slot-current').textContent = c ? (c.current ? `now: ${c.current}` : 'empty slot') : '';
-  const box = $('#stat-chips');
-  box.innerHTML = T.stats.map((s, i) => { const d = statDef(s.key);
-    return `<span class="stat-chip${s.optional ? ' nice' : ''}" title="${esc(s.why || d.label)}${s.optional ? '\nNice to have: listings need at least one of the dashed stats' : ''}">
-      <span class="sc-label">${esc(d.short || d.label)}</span><span class="sc-op">≥</span><input type="number" min="0" step="any" value="${s.min ?? ''}" placeholder="any" data-i="${i}" aria-label="${esc(d.label)} minimum">${d.unit ? `<span class="sc-unit">${esc(d.unit)}</span>` : ''}
-      <button type="button" class="sc-nice" data-nice="${i}" title="${s.optional ? 'Nice to have (click to require)' : 'Required (click to make it nice-to-have)'}">${s.optional ? 'nice' : 'need'}</button>
-      <button type="button" class="sc-x" data-x="${i}" aria-label="Remove ${esc(d.label)}">×</button></span>`; }).join('') || '<span class="dim" style="font-size:13px">No stats: the search ranks the whole slot by build fit.</span>';
-  $$('input[data-i]', box).forEach(inp => inp.oninput = () => { const s = T.stats[+inp.dataset.i]; s.min = inp.value === '' ? null : Number(inp.value); });
-  $$('[data-x]', box).forEach(b => b.onclick = () => { T.stats.splice(+b.dataset.x, 1); renderForm(); $('#add-stat').focus(); });
-  $$('[data-nice]', box).forEach(b => b.onclick = () => { const s = T.stats[+b.dataset.nice]; s.optional = !s.optional; renderForm(); });
-  const whys = T.stats.filter(s => s.why);
-  $('#why-list').innerHTML = whys.map(s => `<li title="${esc(s.why)}"><b>${esc(statDef(s.key).short)}${s.min != null ? ' ≥ ' + fmt(s.min) : ''}</b> ${esc(s.why)}</li>`).join('');
-}
-function wireTypeahead(){
-  const inp = $('#add-stat'), list = $('#add-stat-list'); let idx = 0, items = [];
-  const show = () => {
-    const q = inp.value.trim().toLowerCase(), have = new Set(T.stats.map(s => s.key)), common = slotDef().stats;
-    const pool = S.state.stats.filter(s => !have.has(s.key));
-    items = q ? pool.filter(s => (s.label + ' ' + (s.short || '') + ' ' + s.key.replace(/_/g, ' ')).toLowerCase().includes(q))
-                   .sort((a, b) => (common.includes(b.key) - common.includes(a.key)))
-              : pool.filter(s => common.includes(s.key));
-    items = items.slice(0, 9); idx = 0;
-    list.innerHTML = items.map((s, i) => `<li role="option" id="ta-${i}" data-k="${s.key}" class="${i === idx ? 'on' : ''}">${esc(s.label)}${common.includes(s.key) ? '<span class="dim"> · common here</span>' : ''}</li>`).join('')
-      || '<li class="dim" aria-disabled="true">No match</li>';
-    list.hidden = false; inp.setAttribute('aria-expanded', 'true');
-    $$('li[data-k]', list).forEach(li => li.onmousedown = e => { e.preventDefault(); add(li.dataset.k); });
-  };
-  const hide = () => { list.hidden = true; inp.setAttribute('aria-expanded', 'false'); };
-  const add = k => { T.stats.push({key: k, min: null, optional: false}); inp.value = ''; hide(); renderForm();
-    const last = $$('#stat-chips input[data-i]').pop(); if (last) last.focus(); };
-  inp.onfocus = show; inp.oninput = show; inp.onblur = () => setTimeout(hide, 120);
-  inp.onkeydown = e => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!items.length) return; idx = (idx + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
-      $$('li', list).forEach((li, i) => li.classList.toggle('on', i === idx)); inp.setAttribute('aria-activedescendant', 'ta-' + idx); }
-    else if (e.key === 'Enter') { if (inp.value.trim() || !list.hidden) { e.preventDefault(); if (items[idx]) add(items[idx].key); } }
-    else if (e.key === 'Escape') { e.stopPropagation(); hide(); }
-  };
+/* ------------------------------ Clear */
+async function clearFilters(){
+  const wasRunning = T.running;
+  if (wasRunning) await cancelSearch();               // never leave a search running for filters that are gone
+  const {filters, undo} = TF.clear(T.f);
+  const undoText = $('#req-text').value;
+  T.f = filters; $('#req-text').value = ''; $('#item-search').value = ''; $('#parse-notes').textContent = ''; $('#parse-notes').hidden = true;
+  renderFilters(true);
+  toast('Filters cleared', wasRunning ? 'The running search was cancelled first. Results stay until your next search.' : '', 'info', 8000, 'clear',
+    {label: 'Undo', fn: () => { T.f = undo; $('#req-text').value = undoText; renderFilters(true); }});
 }
 
-/* ------------------------------ form <-> request */
-function readForm(){
-  const lvl = S.character && S.character.level || (T.picker && T.picker.level);
-  const c = chipDef(T.chip), stats = T.stats.map(s => ({key: s.key, min: s.min == null || s.min === '' ? null : Number(s.min), optional: !!s.optional}));
-  if ($('#f-openpre').checked && !stats.some(s => s.key === 'empty_prefix')) stats.push({key: 'empty_prefix', min: 1, optional: false});
-  if ($('#f-opensuf').checked && !stats.some(s => s.key === 'empty_suffix')) stats.push({key: 'empty_suffix', min: 1, optional: false});
-  return { slot: $('#f-slot').value, target_slot: c && c.trade_slot === $('#f-slot').value ? c.scorer_slot : null, rarity: $('#f-rarity').value, stats,
-    max_price: $('#f-price').value || null, currency: $('#f-currency').value || null, instant_only: $('#f-instant').checked,
-    exclude_corrupted: $('#f-corrupt').checked, explicit_only: $('#f-explicit').checked, match: $('#f-match').value,
-    count_min: Number($('#f-count').value || 1), max_req_level: $('#f-reqlvl').checked && lvl ? lvl : null,
-    min_item_level: $('#f-ilvl').value || null, keep_caps: $('#f-keepcaps').checked };
-}
-function applyRequest(r, keepWhy = true){
-  const old = Object.fromEntries(T.stats.map(s => [s.key, s]));
-  $('#f-slot').value = r.slot || 'ring'; $('#f-rarity').value = r.rarity || 'nonunique'; $('#f-price').value = r.max_price ?? '';
-  $('#f-currency').value = r.currency || ''; $('#f-instant').checked = r.instant_only !== false; $('#f-corrupt').checked = !!r.exclude_corrupted;
-  $('#f-explicit').checked = !!r.explicit_only; $('#f-match').value = r.match || 'all'; $('#f-count').value = r.count_min || 2; $('#f-count').hidden = $('#f-match').value !== 'count';
-  $('#f-ilvl').value = r.min_item_level || ''; if (r.keep_caps != null) $('#f-keepcaps').checked = !!r.keep_caps;
-  const st = r.stats || [];
-  $('#f-openpre').checked = st.some(s => s.key === 'empty_prefix' && s.min === 1); $('#f-opensuf').checked = st.some(s => s.key === 'empty_suffix' && s.min === 1);
-  T.stats = st.filter(s => !((s.key === 'empty_prefix' || s.key === 'empty_suffix') && s.min === 1))
-    .map(s => ({key: s.key, min: s.min ?? null, optional: !!s.optional,
-      why: keepWhy ? (s.why || (old[s.key] && old[s.key].min === (s.min ?? null) ? old[s.key].why : '') || '') : ''}));
-  const target = r.target_slot && slotKey(r.target_slot);
-  const byTrade = ((T.picker && T.picker.chips) || []).filter(c => c.trade_slot === r.slot && !c.disabled);
-  T.chip = target || (byTrade.length === 1 ? byTrade[0].key : null);
-  renderForm(); budgetConv(); moreSummary();
-}
+/* ------------------------------ quick request ("Type it instead…") */
 async function parseText(fromEnter){
-  const text = $('#req-text').value.trim(); if (!text) { $('#parse-notes').textContent = ''; return fromEnter; }
-  try { const r = await backend.call('parse_request', {text, base: readForm()}); applyRequest(r.request, false);
+  const text = $('#req-text').value.trim(), notes = $('#parse-notes');
+  if (!text) { notes.textContent = ''; notes.hidden = true; return fromEnter; }
+  try { const r = await backend.call('parse_request', {text, base: readForm()}); applyRequest(r.request);
     const st = r.request.stats.map(s => statDef(s.key).short + (s.min != null ? ' ' + s.min + '+' : '')).join(', ');
     const price = r.request.max_price != null ? ` · ≤ ${r.request.max_price} ${({divine: 'div', chaos: 'chaos', exalted: 'ex only'})[r.request.currency] || 'ex'}` : '';
-    $('#parse-notes').innerHTML = `<span class="ok-mark">✓</span> ${esc(slotDef().label)}${r.request.target_slot ? ' (' + esc(r.request.target_slot) + ')' : ''}: ${esc(st || 'any stats')}${esc(price)}${r.notes.length ? ` <span class="dim">· ${esc(r.notes.join(' '))}</span>` : ''}${fromEnter ? '' : ' <span class="dim">· Enter to search</span>'}`;
-    return true; }
-  catch (e) { $('#parse-notes').textContent = e.message; return false; }
+    notes.innerHTML = `<span class="ok-mark">✓</span> ${esc(slotDef().label)}${r.request.target_slot ? ' (' + esc(r.request.target_slot) + ')' : ''}: ${esc(st || 'any stats')}${esc(price)}${r.notes.length ? ` <span class="dim">· ${esc(r.notes.join(' '))}</span>` : ''}${fromEnter ? '' : ' <span class="dim">· Enter to search</span>'}`;
+    notes.hidden = false; return true; }
+  catch (e) { notes.textContent = e.message; notes.hidden = false; return false; }
 }
 function budgetConv(){
-  const v = parseFloat($('#f-price').value), cur = $('#f-currency').value, r = S.state.rates || {};
+  const v = parseFloat(T.f.price_max), cur = T.f.currency, r = S.state.rates || {};
   let t = '';
   if (v > 0 && r.divine) {
     const ex = cur === 'divine' ? v * r.divine : cur === 'chaos' ? v * (r.chaos || 0) : v;
@@ -326,19 +451,14 @@ function budgetConv(){
   }
   $('#budget-conv').textContent = t;
 }
-function moreSummary(){
-  const on = [$('#f-rarity').value !== 'nonunique' && $('#f-rarity').selectedOptions[0].textContent, $('#f-ilvl').value && `ilvl ${$('#f-ilvl').value}+`,
-    !$('#f-instant').checked && 'not only instant', !$('#f-reqlvl').checked && 'any level', $('#f-corrupt').checked && 'not corrupted',
-    $('#f-explicit').checked && 'explicit only', $('#f-openpre').checked && 'open prefix', $('#f-opensuf').checked && 'open suffix'].filter(Boolean);
-  $('#more-summary').textContent = on.length ? '· ' + on.join(', ') : '· instant buyout, wearable at your level';
-}
 
 /* ------------------------------ search, cancel, load more */
 async function startSearch(){
+  closeMenus();
   const req = readForm();
-  let r; try { r = await backend.call('start_search', {request: req}); } catch (e) { toast('Check the form', e.message, 'error'); return; }
+  let r; try { r = await backend.call('start_search', {request: req}); } catch (e) { toast('Check the filters', e.message, 'error'); return; }
   T.job = T.lastJob = r.job_id; T.autoMore = false; S.open.clear(); setRunning(true, 'Starting…');
-  if (!T.results || T.results._job !== r.job_id) $('#results').innerHTML = '<div class="result-list">' + '<div class="skeleton"></div>'.repeat(4) + '</div>';
+  if (!T.results || T.results._job !== r.job_id) $('#results').innerHTML = '<div class="result-list">' + '<div class="skeleton"></div>'.repeat(3) + '</div>';
   pollJob();
 }
 async function loadMore(){
@@ -355,7 +475,7 @@ async function cancelSearch(){
 function setRunning(on, msg){
   T.running = on;
   const b = $('#btn-search'); b.classList.toggle('btn-gold', !on); b.classList.toggle('btn-stop', on);
-  b.querySelector('span').textContent = on ? 'Cancel' : 'Find upgrades'; b.querySelector('kbd').textContent = on ? 'Esc' : 'Enter';
+  b.querySelector('span').textContent = on ? 'Cancel' : 'Search'; b.querySelector('kbd').textContent = on ? 'Esc' : 'Enter';
   b.title = on ? 'Stop this search (Esc)' : 'Search the trade site and score every listing against your build (Enter)';
   $('#search-status').hidden = !on; if (on) { $('#search-status-text').textContent = msg || ''; $('#search-countdown').hidden = true; $('#search-status').classList.remove('wait'); }
 }
@@ -384,7 +504,7 @@ function finishJob(j){
     renderResults(); return;
   }
   if (j.state === 'done' && j.result) {
-    T.results = {...j.result, _job: j.id}; renderResults(); loadRecent();
+    T.results = {...j.result, _job: j.id}; renderResults();
     if (j.result.caps_added && j.result.caps_added.length) toast('Kept your res capped', 'Added ' + j.result.caps_added.map(a => a.label).join(', '), 'info', 4000);
   }
 }
@@ -392,14 +512,16 @@ async function refreshBudget(){ try { showBudget(await backend.call('trade_budge
 function showBudget(b){
   T.budget = b;
   const lvl = b.level || 'ok', txt = b.text || '';
-  const html = `<span class="meter m-${lvl}" title="Trade-site limits, tracked from its rate-limit headers. PoeGoat stays under 80% of every window.${b.queued ? `\n${b.queued} request(s) queued` : ''}"><i></i><i></i><i></i></span>${esc(txt)}`;
-  $('#status-budget').innerHTML = html; const bp = $('#budget-pill'); if (bp) bp.innerHTML = html;
+  const bp = $('#budget-pill'); if (!bp) return;
+  bp.innerHTML = `<span class="meter m-${lvl}" aria-hidden="true"><i></i><i></i><i></i></span><span>${esc(txt)}</span>`;
+  bp.title = `Trade-site limits, tracked from its rate-limit headers. PoeGoat stays under 80% of every window.${b.queued ? `\n${b.queued} request(s) queued` : ''}`;
+  bp.setAttribute('aria-label', 'Trade budget: ' + txt);
 }
 function renderSearchError(j){
   const hints = {cloudflare: 'Switch to the sign-in window, finish the Cloudflare check, then search again.', auth: 'Open the sign-in window and sign in to pathofexile.com.',
     transport: 'Make sure the sign-in window is open on www.pathofexile.com.', rate_limit: 'PoeGoat paused to protect your account. Wait for the pause to end; your last results are cached.',
-    query: 'Remove a stat or check the league in Settings.', input: 'Check the form.'};
-  T.results = null;
+    query: 'Remove a stat or check the league in Settings.', input: 'Check the filters.'};
+  T.results = null; $('#res-tools').hidden = true; $('#res-count').textContent = '';
   $('#results').innerHTML = errorCard('Search failed', j.error, hints[j.error_kind] || 'Try again in a moment.', j.error_kind === 'auth' || j.error_kind === 'transport' || j.error_kind === 'cloudflare');
 }
 function errorCard(title, msg, hint = '', signinBtn = false){
@@ -407,9 +529,10 @@ function errorCard(title, msg, hint = '', signinBtn = false){
     ${signinBtn ? '<div style="margin-top:10px"><button class="btn btn-sm" onclick="openSignin()">Open sign-in window</button></div>' : ''}</div>`;
 }
 
-/* ------------------------------ results */
+/* ------------------------------ results: tooltip-shaped listings */
 function scoreClass(s){ if (s == null) return 's-none'; if (s < 3.5) return 's-bad'; if (s < 4.75) return 's-low'; if (s < 5.75) return 's-mid'; if (s < 7) return 's-good'; return 's-great'; }
 const VERDICT_SHORT = {'clear upgrade': 'UPGRADE+', 'upgrade': 'UPGRADE', 'sidegrade': 'SIDE', 'downgrade': 'WORSE', 'hard fail': 'FAIL'};
+const CURRENCY = {exalted: 'Exalted', divine: 'Divine', chaos: 'Chaos'};
 function sortedRows(r){
   let rows = r.rows.slice();
   if (T.hideFail) rows = rows.filter(x => x.caps !== 'fail' && !(x.filter_mismatch || []).length);
@@ -420,98 +543,120 @@ function sortedRows(r){
   return rows;
 }
 function renderResults(){
-  const box = $('#results'), r = T.results;
-  if (!r) { box.innerHTML = `<div class="empty"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><h3>Find an upgrade</h3>
-    <p>1. Pick a slot under <b>Start from your build</b>: the stats it needs are filled in, with why.<br>2. Adjust the chips and set a budget.<br>3. <b>Find upgrades</b> (Enter). Every listing gets a 0–10 score against your build.</p></div>`; return; }
-  if (r.none) { box.innerHTML = `<div class="banner b-cancel"><span><b>Search cancelled.</b> Nothing was scored yet. Change the search or press <b>Find upgrades</b> to try again.</span></div>`; return; }
+  const box = $('#results'), r = T.results, tools = $('#res-tools'), cnt = $('#res-count');
+  tools.hidden = !(r && r.rows && r.rows.length);
+  if (!r) { cnt.textContent = '';
+    box.innerHTML = `<div class="empty"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><h3>Search like on the trade site</h3>
+    <p>Type an item name or pick a category, add stat filters (or <b>Fill from my build</b>), then <b>Search</b> (Enter).<br>Every listing gets a 0–10 score against your build.</p></div>`; return; }
+  if (r.none) { cnt.textContent = ''; box.innerHTML = `<div class="banner b-cancel"><span><b>Search cancelled.</b> Nothing was scored yet. Change the filters or press <b>Search</b> to try again.</span></div>`; return; }
   const banners = [];
-  if (r.cancelled) banners.push(`<div class="banner b-cancel"><span><b>Search cancelled.</b> Showing the ${r.shown} listing${r.shown === 1 ? '' : 's'} already scored.</span>${r.can_load_more ? '<button class="btn btn-sm" id="btn-more2">Load more</button>' : ''}</div>`);
-  if (r.cap_fix) banners.push(`<div class="banner b-bad"><span>${esc(r.cap_fix.text)}</span><button class="btn btn-sm btn-gold" id="btn-capfix">Add ${esc(r.cap_fix.stats.map(s => s.label).join(', '))} and search</button></div>`);
+  if (r.cancelled) banners.push(`<div class="banner b-cancel"><span><b>Search cancelled.</b> Showing the ${r.shown} listing${r.shown === 1 ? '' : 's'} already scored.</span>${r.can_load_more ? '<button type="button" class="btn btn-sm" id="btn-more2">Load more</button>' : ''}</div>`);
+  if (r.cap_fix) banners.push(`<div class="banner b-bad"><span>${esc(r.cap_fix.text)}</span><button type="button" class="btn btn-sm btn-gold" id="btn-capfix">Add ${esc(r.cap_fix.stats.map(s => s.label).join(', '))} and search</button></div>`);
   else if (r.caps_added && r.caps_added.length) banners.push(`<div class="banner b-info" title="${esc(r.caps_added.map(a => a.label + ': ' + a.why).join('\n'))}">Keeping your res capped: added <b>${esc(r.caps_added.map(a => a.label).join(', '))}</b> (vs your ${esc(r.caps_added[0].slot)}).</div>`);
   if (!r.rows.length) {
+    cnt.innerHTML = `Showing 0 of ${fmt(r.total)}`;
     const hints = (r.zero_hints || []).slice(0, 4).map(h => `<li>${esc(h)}</li>`).join('');
-    box.innerHTML = banners.join('') + `<div class="empty"><h3>${r.total ? 'Nothing within budget' : 'No listings matched'}</h3><p>${r.total ? `The site found ${fmt(r.total)}, but none within your budget. Raise the budget or switch it to "ex (any currency)".` : 'Loosen one filter at a time, most likely culprit first:'}</p>${hints ? `<ul class="hint-list">${hints}</ul>` : ''}<p class="dim">Or open the search on the trade site to browse it yourself.</p></div>`;
+    box.innerHTML = banners.join('') + `<div class="empty"><h3>${r.total ? 'Nothing within budget' : 'No listings matched'}</h3><p>${r.total ? `The site found ${fmt(r.total)}, but none within your budget. Raise the price or set the currency to "Exalted Orb Equivalent".` : 'Loosen one filter at a time, most likely culprit first:'}</p>${hints ? `<ul class="hint-list">${hints}</ul>` : ''}<p class="dim">Or open the search on the trade site to browse it yourself.</p></div>`;
     wireBanners(box); return;
   }
   const rows = sortedRows(r), hidden = r.rows.length - rows.length;
-  const vs = (() => { const s = new Set(r.rows.map(x => x.scored_slot).filter(Boolean)); return s.size === 1 ? ` · scored against your ${esc([...s][0])}` : ''; })();
-  const more = r.can_load_more ? `<button class="btn load-more" id="btn-more">Load ${Math.min(10, r.available - r.fetched)} more <span class="dim">(${r.fetched + 1}–${Math.min(r.fetched + 10, r.available)} of ${fmt(r.total)})</span></button><div id="more-sentinel"></div>`
+  const slots = new Set(r.rows.map(x => x.scored_slot).filter(Boolean));
+  const meta = [r.cached ? '<span class="tag tag-muted" title="From the last 5 minutes: no requests made">cached</span>' : '',
+    slots.size === 1 ? `scored against your ${esc([...slots][0])}` : '', r.over_budget_dropped ? `${r.over_budget_dropped} over budget hidden` : '',
+    r.unreadable ? `${r.unreadable} unreadable` : '', r.build_loaded ? '' : '<b>no build loaded</b>'].filter(Boolean).join(' · ');
+  cnt.innerHTML = `Showing <b>${rows.length}</b> of ${fmt(r.total)}${meta ? ` <span class="dim">· ${meta}</span>` : ''}`;
+  $('#r-sort').value = T.sort; $('#r-hidefail').checked = T.hideFail; $('#r-onlyup').checked = T.onlyUp;
+  const more = r.can_load_more ? `<button type="button" class="btn load-more" id="btn-more">Load ${Math.min(10, r.available - r.fetched)} more <span class="dim">(${r.fetched + 1}–${Math.min(r.fetched + 10, r.available)} of ${fmt(r.total)})</span></button><div id="more-sentinel"></div>`
     : (r.fetched >= r.cap && r.total > r.fetched ? `<div class="fine center">Showing the cheapest ${r.fetched} of ${fmt(r.total)}. Narrow the stats, or raise <b>Results per search</b> in Settings.</div>` : '');
-  box.innerHTML = banners.join('') + `<div class="results-head"><div><h2>${r.shown} scored <span class="dim">of ${fmt(r.total)} on the site</span></h2>
-      <div class="meta">${r.cached ? '<span class="tag tag-muted" title="From the last 5 minutes: no requests made">cached</span> ' : ''}${r.over_budget_dropped ? `${r.over_budget_dropped} over budget hidden · ` : ''}${r.unreadable ? `${r.unreadable} unreadable · ` : ''}${r.build_loaded ? '' : '<b>no build loaded</b> · '}${vs.slice(3)}</div></div>
-    <div class="res-tools"><label class="sel-label">Sort <select id="r-sort" class="sel-sm"><option value="score">Score</option><option value="price">Price</option><option value="value">Score per ex</option></select></label>
-      <label class="toggle sm"><input type="checkbox" id="r-hidefail" ${T.hideFail ? 'checked' : ''}><span></span>Hide failing</label>
-      <label class="toggle sm"><input type="checkbox" id="r-onlyup" ${T.onlyUp ? 'checked' : ''}><span></span>Only upgrades (&gt; 5)</label></div></div>
-    <div class="result-list">${rows.map(resultRow).join('')}</div>
-    ${hidden ? `<div class="fine center">${hidden} hidden by filters · <a href="#" id="r-showall">show all</a></div>` : ''}${more}`;
-  $('#r-sort').value = T.sort;
-  $('#r-sort').onchange = e => { T.sort = e.target.value; renderResults(); };
-  $('#r-hidefail').onchange = e => { T.hideFail = e.target.checked; renderResults(); };
-  $('#r-onlyup').onchange = e => { T.onlyUp = e.target.checked; renderResults(); };
-  if ($('#r-showall')) $('#r-showall').onclick = e => { e.preventDefault(); T.hideFail = T.onlyUp = false; renderResults(); };
+  box.innerHTML = banners.join('') + `<div class="result-list">${rows.map(resultCard).join('')}</div>
+    ${hidden ? `<div class="fine center">${hidden} hidden by Hide failing / Only upgrades · <button type="button" class="link-btn" id="r-showall">show all</button></div>` : ''}${more}`;
+  if ($('#r-showall')) $('#r-showall').onclick = () => { T.hideFail = T.onlyUp = false; renderResults(); };
   if ($('#btn-more')) { $('#btn-more').onclick = loadMore; watchMore(); }
   if ($('#btn-more2')) $('#btn-more2').onclick = loadMore;
   wireBanners(box);
-  $$('.result', box).forEach(el => {
-    const id = el.dataset.id;
-    el.querySelector('.result-main').onclick = e => { if (e.target.closest('[data-act]')) return; toggleRow(el, id); };
-    el.querySelector('.result-main').onkeydown = e => { if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('[data-act]')) { e.preventDefault(); e.stopPropagation(); toggleRow(el, id); } };
-    el.querySelectorAll('[data-act]').forEach(b => b.onclick = async e => { e.stopPropagation(); const row = r.rows.find(x => x.listing_id === id);
-      if (b.dataset.act === 'open') { try { toast(await backend.call('open_link', {url: row.open_link}), 'Click Travel to Hideout there yourself.', 'ok', 3500); } catch (err) { toast('Could not open', err.message, 'error'); } }
-      else if (b.dataset.act === 'plan') addToPlan(row);
-      else copy(row.open_link, 'Listing link copied'); });
-  });
+}
+/* One handler for every card: buttons do their thing; a click anywhere else on the card (header, mods,
+   strip, price column, empty space) opens or closes "Why". Selecting text doesn't toggle. */
+async function resultClick(e){
+  const card = e.target.closest('.result'); if (!card) return;
+  const id = card.dataset.id, act = e.target.closest('[data-act]');
+  if (act) { e.stopPropagation(); const row = T.results.rows.find(x => x.listing_id === id); if (!row) return;
+    if (act.dataset.act === 'open') { try { toast(await backend.call('open_link', {url: row.open_link}), 'Click Travel to Hideout there yourself.', 'ok', 3500); } catch (err) { toast('Could not open', err.message, 'error'); } }
+    else if (act.dataset.act === 'plan') addToPlan(row);
+    else if (act.dataset.act === 'copy') copy(row.open_link, 'Listing link copied');
+    else if (act.dataset.act === 'why') toggleRow(card);
+    return; }
+  if (e.target.closest('.why, a, input, select, textarea, button')) return;
+  const sel = window.getSelection && String(window.getSelection()); if (sel && sel.trim()) return;
+  toggleRow(card);
 }
 function wireBanners(box){
   const b = $('#btn-capfix', box); if (!b) return;
   b.onclick = () => { const fix = T.results.cap_fix;
-    fix.stats.forEach(s => { const have = T.stats.find(x => x.key === s.key); if (have) { have.min = Math.max(have.min || 0, s.min); have.optional = false; } else T.stats.push({key: s.key, min: s.min, optional: false, why: `keeps your ${s.key.replace('_res', '')} res capped (${fix.slot})`}); });
-    renderForm(); startSearch(); };
+    fix.stats.forEach(s => ensureMin(s.key, s.min, `keeps your ${s.key.replace('_res', '')} res capped (${fix.slot})`));
+    renderFilters(true); startSearch(); };
 }
 function watchMore(){
   const s = $('#more-sentinel'); if (!s || !window.IntersectionObserver) return;
   const io = new IntersectionObserver(es => { if (es.some(x => x.isIntersecting) && T.userScrolled && !T.running && !T.autoMore) { T.autoMore = true; io.disconnect(); loadMore(); } }, {root: $('#content'), rootMargin: '0px 0px 120px 0px'});
   io.observe(s);
 }
-function toggleRow(el, id){ if (S.open.has(id)) S.open.delete(id); else S.open.add(id); el.classList.toggle('open'); el.querySelector('.result-detail').hidden = !S.open.has(id); el.querySelector('.result-main').setAttribute('aria-expanded', S.open.has(id)); }
-function resultRow(x){
-  const open = S.open.has(x.listing_id), r = S.state.rates || {};
-  const price = x.price_amount != null ? `<b>${fmt(x.price_amount, 2)}</b> ${esc(x.price_currency)}` : '—';
-  const eq = x.price_ex != null && x.price_currency !== 'exalted' ? `<span class="eq">≈ ${fmt(x.price_ex, 0)} ex</span>` : (x.price_ex != null && r.divine && x.price_ex >= r.divine * 0.5 ? `<span class="eq">≈ ${fmt(x.price_ex / r.divine, 1)} div</span>` : '');
-  const deltas = (x.deltas || []).map(d => { const neg = /^[-−]/.test(d); return `<span class="chip-delta ${neg ? 'n' : 'p'}">${esc(d.replace(/^-/, '−'))}</span>`; }).join('');
-  const caps = x.caps === 'fail' ? `<div class="caps fail">✗ ${esc(x.fails.join('; '))}</div>` : x.caps === 'ok' ? '<div class="caps ok">keeps res capped ✓</div>' : (x.score == null ? `<div class="caps">${esc(x.summary || '')}</div>` : '');
+function toggleRow(card){
+  const id = card.dataset.id; if (S.open.has(id)) S.open.delete(id); else S.open.add(id);
+  const on = S.open.has(id); card.classList.toggle('open', on); card.querySelector('.why').hidden = !on;
+  const b = card.querySelector('.why-btn'); b.setAttribute('aria-expanded', on); b.querySelector('span').textContent = on ? 'Hide why' : 'Why';
+}
+function listedAgo(iso){ const t = Date.parse(iso || ''); return isNaN(t) ? '' : ago(t / 1000); }
+function resultCard(x, i){
+  const open = S.open.has(x.listing_id), r = S.state.rates || {}, rar = String(x.rarity || '').toLowerCase();
+  const cur = CURRENCY[x.price_currency] || x.price_currency || '';
+  const price = x.price_amount != null ? `<b>${fmt(x.price_amount, 2)}</b> × ${esc(cur)}` : '<span class="dim">no price</span>';
+  const eq = x.price_ex != null && x.price_currency !== 'exalted' ? `≈ ${fmt(x.price_ex, 0)} ex` : (x.price_ex != null && r.divine && x.price_ex >= r.divine * 0.5 ? `≈ ${fmt(x.price_ex / r.divine, 1)} div` : '');
+  const deltas = (x.deltas || []).slice(0, 3).map(d => { const neg = /^[-−]/.test(d); return `<span class="chip-delta ${neg ? 'n' : 'p'}">${esc(d.replace(/^-/, '−'))}</span>`; }).join('');
+  const caps = x.caps === 'fail' ? `<span class="caps fail" title="${esc(x.fails.join('; '))}">✗ ${esc(x.fails[0] || 'breaks a cap')}</span>` : x.caps === 'ok' ? '<span class="caps ok">res capped ✓</span>' : '';
   const mism = (x.filter_mismatch || []).length ? `<span class="tag tag-bad" title="${esc(x.filter_mismatch.join('; '))}">doesn't match filter</span>` : '';
-  const vs = x.replaces ? `<div class="vs">vs <b>${esc(x.replaces.split(':')[0])}</b>${x.replaces.includes(':') ? ' ' + esc(x.replaces.split(':').slice(1).join(':').trim()) : ''}</div>` : '';
-  const reasons = x.reasons.map(t => { const m = t.match(/→\s*([+-]\d+(?:\.\d+)?)\s*$/); const d = m ? parseFloat(m[1]) : null;
+  const vs = x.replaces ? `<span class="vs">vs <b>${esc(x.replaces.split(':')[0])}</b>${x.replaces.includes(':') ? ': ' + esc(x.replaces.split(':').slice(1).join(':').trim().replace(/\s*\(.*\)$/, '')) : ''}</span>` : (x.score == null ? `<span class="vs">${esc(x.summary || 'not scored')}</span>` : '');
+  const secs = (x.mod_sections && x.mod_sections.length ? x.mod_sections : [{kind: 'explicit', lines: (x.mods || []).map(m => ({text: m, tag: ''}))}])
+    .map(s => `<div class="tip-sec k-${esc(s.kind)}">${s.lines.map(l => `<div>${esc(l.text)}${l.tag && l.tag !== s.kind ? ` <span class="mtag">${esc(l.tag)}</span>` : ''}</div>`).join('')}</div>`).join('');
+  const props = [x.ilvl ? `Item Level: <b>${x.ilvl}</b>` : '', x.req_level ? `Requires Level <b>${x.req_level}</b>` : ''].filter(Boolean).join('<span class="sep">·</span>');
+  const reasons = (x.reasons || []).map(t => { const m = t.match(/→\s*([+-]\d+(?:\.\d+)?)\s*$/); const d = m ? parseFloat(m[1]) : null;
     const cls = /^(FAIL:|Doesn't match filter)/.test(t) ? 'fail' : /^Fix:/.test(t) ? 'fix' : /^(Compared with|Your .* slot is empty|Note:|Not scored)/.test(t) ? 'head' : d > 0 ? 'pos' : d < 0 ? 'neg' : '';
     const text = m ? t.slice(0, m.index).trim() : t;
     return `<li class="${cls}"><span>${esc(text)}</span>${m ? `<span class="delta ${d > 0 ? 'p' : d < 0 ? 'n' : ''}">${d > 0 ? '+' : ''}${d.toFixed(2)}</span>` : ''}</li>`; }).join('');
-  return `<div class="result ${open ? 'open' : ''} ${mism ? 'mismatch' : ''} ${x.caps === 'fail' ? 'failing' : ''}" data-id="${esc(x.listing_id)}">
-    <div class="result-main" role="button" tabindex="0" aria-expanded="${open}">
-      <div class="score ${scoreClass(x.score)}" title="${esc(x.verdict || 'not scored')}"><b>${x.score == null ? '–' : x.score.toFixed(1)}</b><small>${esc(VERDICT_SHORT[x.verdict] || (x.score == null ? 'N/A' : ''))}</small></div>
-      <div class="rmain"><div class="item-name">${esc(x.name || x.base)} <span class="item-base">${esc(x.name ? x.base : '')}${x.ilvl ? ` · ilvl ${x.ilvl}` : ''}</span> ${mism}</div>
-        ${vs}${deltas ? `<div class="deltas">${deltas}</div>` : ''}${caps}</div>
-      <div class="price">${price}${eq}</div>
-      <div class="row-actions"><button class="btn btn-sm btn-ghost" data-act="plan" title="Add to the what-if plan: checks caps, attributes and Spirit with your other planned changes">+ Plan</button>
-        <button class="btn btn-sm" data-act="open" title="Open this listing's search on the trade site">Open on trade site</button>
-        <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></div>
+  const wid = 'why-' + i;
+  return `<article class="result rar-${esc(rar || 'none')}${open ? ' open' : ''}${mism ? ' mismatch' : ''}${x.caps === 'fail' ? ' failing' : ''}" data-id="${esc(x.listing_id)}" aria-label="${esc(x.name || x.base)}">
+    <div class="strip"><span class="strip-main">
+      <span class="score score-xs ${scoreClass(x.score)}" title="${esc(x.verdict || 'not scored')}">${x.score == null ? '–' : x.score.toFixed(1)}</span>
+      <span class="verdict-s">${esc(VERDICT_SHORT[x.verdict] || (x.score == null ? 'N/A' : ''))}</span>
+      ${vs}${deltas ? `<span class="deltas">${deltas}</span>` : ''}${caps}${mism}</span>
+      <button type="button" class="why-btn" data-act="why" aria-expanded="${open}" aria-controls="${wid}"><span>${open ? 'Hide why' : 'Why'}</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
     </div>
-    <div class="result-detail" ${open ? '' : 'hidden'}>
-      <div><h4 class="label" style="margin:0 0 8px">Why ${x.score == null ? 'unscored' : x.score.toFixed(1) + '/10'}</h4><ul class="reasons">${reasons}</ul></div>
-      <div class="detail-side"><h4>All mods</h4><div class="modlist">${x.mods.map(m => `<span>${esc(m)}</span>`).join('')}</div>
-        <div class="seller">Seller <b>${esc(x.seller)}</b> · listed ${esc((x.indexed || '').replace('T', ' ').replace('Z', ' UTC'))}
-        <button class="btn btn-sm btn-ghost" data-act="copy">Copy link</button></div></div>
-    </div></div>`;
+    <div class="card">
+      <div class="tip">
+        <div class="tip-head">${x.name ? `<div class="tip-name">${esc(x.name)}</div>` : ''}<div class="tip-base">${esc(x.base)}</div></div>
+        ${props ? `<div class="tip-props">${props}</div>` : ''}
+        ${secs}
+        ${x.corrupted ? '<div class="tip-corrupt">Corrupted</div>' : ''}
+      </div>
+      <div class="offer">
+        <div class="ask-label">Asking price</div><div class="ask">${price}</div>${eq ? `<div class="eq">${eq}</div>` : ''}
+        <div class="listed">${x.indexed ? 'Listed ' + esc(listedAgo(x.indexed)) : ''}${x.seller ? `<span class="seller">${esc(x.seller)}</span>` : ''}</div>
+        <div class="offer-btns"><button type="button" class="btn btn-sm btn-gold" data-act="open" title="Open this listing's search on the trade site">Open on trade site</button>
+          <span class="offer-sub"><button type="button" class="btn btn-sm" data-act="plan" title="Add to the what-if plan: checks caps, attributes and Spirit with your other planned changes">+ Plan</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-act="copy" title="Copy the listing's trade link">Copy</button></span></div>
+      </div>
+    </div>
+    <div class="why" id="${wid}" ${open ? '' : 'hidden'}><h4 class="label">Why ${x.score == null ? 'unscored' : x.score.toFixed(1) + '/10'}</h4><ul class="reasons">${reasons}</ul></div>
+  </article>`;
 }
 
-/* ------------------------------ recent searches */
+/* ------------------------------ recent searches ("Recent ▾") */
 async function loadRecent(){
   try { T.recent = await backend.call('recent_searches'); } catch (_) { T.recent = []; }
-  const box = $('#recent'); if (!box) return;
-  if (!T.recent.length) { box.innerHTML = ''; return; }
-  box.innerHTML = `<details ${T.recentOpen ? 'open' : ''}><summary class="label">Recent searches <span class="dim">${T.recent.length}</span></summary><ul>${T.recent.map((x, i) =>
-    `<li><button type="button" class="recent-item" data-recent="${i}" title="Run again${x.cached ? ' (cached: no requests)' : ''}"><span>${esc(x.label)}</span><span class="dim">${x.cached ? 'cached · ' : ''}${ago(x.at)}</span></button></li>`).join('')}</ul></details>`;
-  box.querySelector('details').ontoggle = e => { T.recentOpen = e.target.open; };
+  const box = $('#recent-menu');
+  box.innerHTML = T.recent.length ? T.recent.map((x, i) => `<button type="button" role="menuitem" class="menu-item" data-recent="${i}" title="Run again${x.cached ? ' (cached: no requests)' : ''}">
+      <span class="mi-main">${esc(x.label)}</span><span class="mi-sub">${x.cached ? 'cached · ' : ''}${ago(x.at)}</span></button>`).join('')
+    : '<div class="menu-note">No searches yet.</div>';
   $$('[data-recent]', box).forEach(b => b.onclick = () => { applyRequest(T.recent[+b.dataset.recent].request); startSearch(); });
 }
 
@@ -546,9 +691,9 @@ function renderPlan(){
   const p = S.plan;
   if (!p || !p.changes.length) { box.innerHTML = ''; return; }
   const r = p.result;
-  const head = `<div class="plan-head" role="button" tabindex="0" aria-expanded="${S.planOpen}">
-      <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-      <h2>Plan</h2><span class="dim">${p.changes.length} change${p.changes.length === 1 ? '' : 's'}${p.total_ex ? ` · ≈ ${fmt(p.total_ex)} ex` : ''}</span>
+  const head = `<div class="plan-head">
+      <button type="button" class="plan-toggle" aria-expanded="${S.planOpen}" aria-controls="plan-body"><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      <h2>Plan</h2><span class="dim">${p.changes.length} change${p.changes.length === 1 ? '' : 's'}${p.total_ex ? ` · ≈ ${fmt(p.total_ex)} ex` : ''}</span></button>
       ${r ? `<div class="score ${scoreClass(r.score)} score-sm" title="combined plan score"><b>${r.score.toFixed(1)}</b></div>
         ${r.ok ? '<span class="tag tag-ok">no new problems</span>' : `<span class="tag tag-bad">${r.blocking} violation${r.blocking === 1 ? '' : 's'}</span>`}` : ''}
       ${p.error ? `<span class="tag tag-bad">${esc(p.error)}</span>` : ''}
@@ -568,7 +713,7 @@ function renderPlan(){
       ${f.slots.map((s, j) => `<div class="fix-row"><span>${esc(s.text)}${s.keep && s.keep.length ? `<span class="dim"> · keep: ${esc(s.keep[0])}</span>` : ''}</span>${s.request ? `<button class="btn btn-sm btn-gold" data-fix='${esc(JSON.stringify(s.request))}' data-fix-label="${esc(s.slot)}">Find fix</button>` : ''}</div>`).join('')}
       ${f.other.map(o => `<div class="fix-row dim">${esc(o)}</div>`).join('')}</div>`).join('');
   box.innerHTML = `<div class="panel plan-tray">${head}
-    <div class="plan-body"><div><ol class="plan-changes">${changes}</ol>
+    <div class="plan-body" id="plan-body"><div><ol class="plan-changes">${changes}</ol>
       ${viol ? `<h4 class="label">Violations</h4><ul class="plan-viol">${viol}</ul>` : ''}${fixes}</div>
       <div><table class="stat-table plan-sheet"><thead><tr><th>Stat</th><th>Now</th><th>With plan</th><th></th></tr></thead><tbody>${rows}</tbody></table>
         <div class="src-note">Simulated from your PoB totals${r.quest_spirit ? ` (Spirit incl. +${fmt(r.quest_spirit)} quest)` : ''}. Res shown uncapped; cap 75%.</div></div></div></div>`;
@@ -577,13 +722,13 @@ function renderPlan(){
 const STAT_SHORT = {life: 'life', defence: 'armour', es: 'ES', mana: 'mana', fire_res: 'fire', cold_res: 'cold', light_res: 'lightning', chaos_res: 'chaos', str: 'Str', dex: 'Dex', int: 'Int', spirit: 'spirit'};
 function wirePlan(box){
   const h = box.querySelector('.plan-head');
-  if (h) { const t = e => { if (e.target.closest('button')) return; S.planOpen = !S.planOpen; renderPlan(); }; h.onclick = t; h.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); t(e); } }; }
+  if (h) { h.onclick = e => { if (e.target.closest('button:not(.plan-toggle)')) return; S.planOpen = !S.planOpen; renderPlan(); const t = $('#plan-tray .plan-toggle'); if (t) t.focus(); }; }
   $$('[data-plan="clear"]', box).forEach(b => b.onclick = async () => { S.plan = await backend.call('plan_clear'); renderPlan(); });
   $$('[data-plan-rm]', box).forEach(b => b.onclick = async () => { S.plan = await backend.call('plan_remove', {index: +b.dataset.planRm}); renderPlan(); });
   $$('[data-plan-open]', box).forEach(b => b.onclick = async () => { const c = S.plan.changes[+b.dataset.planOpen]; try { toast(await backend.call('open_link', {url: c.open_link}), 'Click Travel to Hideout there yourself.', 'ok', 3500); } catch (e) { toast('Could not open', e.message, 'error'); } });
-  $$('[data-fix]', box).forEach(b => b.onclick = () => { const req = JSON.parse(b.dataset.fix); applyRequest({...readForm(), ...req, target_slot: b.dataset.fixLabel});
+  $$('[data-fix]', box).forEach(b => b.onclick = () => { const req = JSON.parse(b.dataset.fix); applyRequest({...readForm(), groups: [], match: 'all', ...req, target_slot: b.dataset.fixLabel});
     $('#trade-form').scrollIntoView({block: 'start'}); const st = req.stats.filter(x => x.min != null).map(x => `${x.min}+ ${statDef(x.key).short}`).join(', ');
-    toast('Search pre-filled', `${b.dataset.fixLabel}: ${st}. Check the budget, then Find upgrades.`, 'info', 5000); });
+    toast('Search pre-filled', `${b.dataset.fixLabel}: ${st}. Check the price, then Search.`, 'info', 5000); });
 }
 
 /* ---------------------------------------------------------------- price check */
@@ -948,11 +1093,12 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     const modal = $$('.modal-backdrop').find(m => !m.hidden);
     if (modal) closeModal(modal);
+    else if (closeMenus()) e.preventDefault();
     else if (T.running && S.page === 'trade') { e.preventDefault(); cancelSearch(); }   // Esc cancels a running search
   }
   if (e.altKey && ['1','2','3','4','5'].includes(e.key)) { e.preventDefault(); go(['character','trade','prices','claude','settings'][+e.key - 1]); }
   if (e.ctrlKey && e.key.toLowerCase() === 'r') { e.preventDefault(); openSync(); }
-  if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); go('trade'); $('#req-text').focus(); $('#req-text').select(); }
+  if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); go('trade'); waitTrade().then(() => { const i = T.typeit ? $('#req-text') : $('#item-search'); i.focus(); i.select(); }); }
 });
 $$('.modal-backdrop').forEach(m => { m.addEventListener('click', e => { if (e.target === m || e.target.closest('[data-close]')) closeModal(m); }); });
 $('#btn-sync').onclick = openSync; $('#btn-sync-icon').onclick = openSync; $('#btn-signin').onclick = openSignin; $('#btn-signout').onclick = signOut;

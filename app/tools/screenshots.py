@@ -1,7 +1,7 @@
 """Capture UI screenshots from the demo server with headless Chromium (Playwright).
 
   python tools/screenshots.py [--chrome /path/to/chrome]
-Writes screenshots/*.png at 1440x900.
+Writes screenshots/*.png at 1440x900; the Trade Finder ones also at 1000x860 (*-narrow.png).
 """
 import argparse
 import json
@@ -17,6 +17,39 @@ sys.path.insert(0, str(ROOT))
 from tradefinder_app.ui.demo_server import serve  # noqa: E402
 
 OUT = ROOT / "screenshots"
+
+
+def clean(page):
+    page.evaluate("document.querySelectorAll('.toast').forEach(t=>t.remove()); document.querySelector('#content').scrollTo(0,0)")
+
+
+def trade_shots(page, ctx, url, sfx):
+    """Trade Finder: cleared, "Fill from my build" open, stat filters filled, running, results with a card open."""
+    shot = lambda name: page.screenshot(path=str(OUT / f"{name}{sfx}.png"))
+    tr = ctx.trade.transport
+    page.goto(url + "#trade"); page.wait_for_selector("#f-slot option", state="attached"); time.sleep(0.4)
+    page.click("#btn-clear"); time.sleep(0.3); clean(page); shot("02-trade-cleared")
+    page.click("#btn-fill"); page.wait_for_selector("#fill-menu:not([hidden])"); time.sleep(0.3); shot("02a-trade-fill-from-build")
+    page.click('#fill-menu [data-chip="ring2"]'); time.sleep(0.3)
+    page.click("#sec-trade .fsec-toggle"); page.fill('[data-f="price_max"]', "60"); time.sleep(0.2)
+    page.hover("#stat-groups .why-i"); time.sleep(0.3)
+    clean(page); page.hover("#stat-groups .why-i"); time.sleep(0.3); shot("02b-trade-stat-filters")
+    # Running: the search window is full (4 of 4 allowed per 10 s), so the search waits with a countdown
+    ctx.trade.cache.clear()
+    for _ in range(4):
+        ctx.trade.scheduler.request("search", "POST", "/api/trade2/search/poe2/x", {"query": {"stats": [], "filters": {}}})
+    tr.latency = 2.5
+    page.click("#btn-search")
+    page.wait_for_selector("#search-countdown:not([hidden])", timeout=20000); time.sleep(1.1)
+    clean(page); page.click("#btn-filters"); time.sleep(0.2); shot("02c-trade-running")
+    tr.latency = 0.25
+    page.wait_for_selector(".result", timeout=60000); time.sleep(0.6)
+    # a click on the card's background (not a button) opens "Why"
+    box = page.locator(".result").first.locator(".tip-head").bounding_box()
+    page.mouse.click(box["x"] + 8, box["y"] + box["height"] / 2); time.sleep(0.3)
+    assert page.evaluate("document.querySelector('.result').classList.contains('open')"), "card click didn't expand"
+    clean(page); shot("03-trade-results-expanded")
+    page.click("#btn-filters")
 
 
 def main():
@@ -36,36 +69,23 @@ def main():
         page.goto(url + "#character"); page.wait_for_selector(".hero"); time.sleep(0.4); shot("01-character")
         page.evaluate("document.querySelector('#content').scrollTo(0, 99999)"); time.sleep(0.3); shot("01b-character-needs-refs")
 
-        # Trade Finder: start from the build (slot chip -> prefilled stat chips with a why each)
+        # Trade Finder (laid out like the trade site), at 1440x900 and in a smaller ~1000x860 window
         tr = ctx.trade.transport
         tr.add_extra_listings()
-        page.goto(url + "#trade"); page.wait_for_selector("#slot-chips .slot-chip")
-        page.click('[data-chip="ring2"]'); time.sleep(0.2)
-        page.fill("#f-price", "60"); page.dispatch_event("#f-price", "input"); time.sleep(0.3)
-        page.evaluate("document.querySelector('#content').scrollTo(0,0)"); shot("02-trade-form")
-
-        # Running: the search window is full (4 of 4 allowed per 10 s), so the search waits with a countdown
-        for _ in range(4):
-            ctx.trade.scheduler.request("search", "POST", "/api/trade2/search/poe2/x", {"query": {"stats": [], "filters": {}}})
-        tr.latency = 2.5
-        page.click("#btn-search")
-        page.wait_for_selector("#search-countdown:not([hidden])", timeout=20000); time.sleep(1.1)
-        page.evaluate("document.querySelectorAll('.toast').forEach(t=>t.remove()); document.querySelector('#content').scrollTo(0,0)")
-        time.sleep(0.2); shot("02b-trade-running")
-        tr.latency = 0.25
-        page.wait_for_selector(".result", timeout=60000); time.sleep(0.6)
-        page.click(".result:nth-child(1) .result-main .item-name"); time.sleep(0.4)
-        page.evaluate("document.querySelectorAll('.toast').forEach(t=>t.remove()); document.querySelector('#content').scrollTo(0,0)"); time.sleep(0.2)
-        shot("03-trade-results-expanded")
+        trade_shots(page, ctx, url, "")
+        small = browser.new_page(viewport={"width": 1000, "height": 860}, device_scale_factor=1)
+        trade_shots(small, ctx, url, "-narrow")
+        small.close()
 
         # Cancelled: Esc during "Load more" keeps the listings already scored (a broader ring search: 20 listings)
-        page.evaluate("""() => { $('#f-keepcaps').checked = false; applyRequest({slot: 'ring', stats: [{key: 'life', min: 40}]}); startSearch(); }""")
+        page.goto(url + "#trade"); page.wait_for_selector("#f-slot option", state="attached"); time.sleep(0.3)
+        page.evaluate("""() => { T.f.keep_caps = false; applyRequest({slot: 'ring', keep_caps: false, stats: [{key: 'life', min: 40}]}); startSearch(); }""")
         page.wait_for_selector("#btn-more", timeout=30000); time.sleep(0.4)
         tr.latency = 6
         page.click("#btn-more"); page.wait_for_selector("#search-status:not([hidden])"); time.sleep(0.8)
         page.keyboard.press("Escape"); page.wait_for_selector(".banner.b-cancel", timeout=5000); time.sleep(0.4)
         tr.latency = 0.25
-        page.evaluate("document.querySelectorAll('.toast').forEach(t=>t.remove()); document.querySelector('#content').scrollTo(0,0)"); time.sleep(0.2)
+        clean(page); page.evaluate("document.querySelector('#results-bar').scrollIntoView({block: 'start'})"); time.sleep(0.2)
         shot("03b-trade-cancelled")
 
         page.goto(url + "#prices"); page.wait_for_selector(".hist"); time.sleep(0.3)
@@ -77,15 +97,15 @@ def main():
         shot("05b-settings-claude-build")
 
         # What-if plan tray: a listing from the search above + an amulet without Dex (one violation)
-        page.goto(url + "#trade"); page.wait_for_selector("#slot-chips .slot-chip")
+        page.goto(url + "#trade"); page.wait_for_selector("#f-slot option", state="attached")
         page.evaluate("""async () => { await backend.call('plan_clear');
             await backend.call('plan_add', {change: {slot: 'Amulet', label: 'Amulet → Plain Charm (Jade Amulet)',
               item: 'Item Class: Amulets\\nRarity: Rare\\nPlain Charm\\nJade Amulet\\n--------\\n+150 to maximum Life\\n+23% to Fire Resistance\\n+20% to Chaos Resistance'}}); }""")
-        page.fill("#req-text", "ring 80 life, chaos 10 under 50 ex"); page.press("#req-text", "Enter")
+        page.click("#btn-typeit"); page.fill("#req-text", "ring 80 life, chaos 10 under 50 ex"); page.press("#req-text", "Enter")
         page.wait_for_selector(".result", timeout=30000); time.sleep(0.4)
         page.click(".result:nth-child(1) [data-act=plan]"); page.wait_for_selector(".plan-sheet"); time.sleep(0.5)
-        page.evaluate("document.querySelectorAll('.toast').forEach(t=>t.remove()); document.querySelector('#content').scrollTo(0,0)")
-        time.sleep(0.2); shot("08-plan-tray")
+        page.click("#btn-filters"); clean(page); time.sleep(0.2); shot("08-plan-tray")
+        page.click("#btn-filters"); page.click("#btn-typeit")
 
         # Ask Claude: a mocked conversation (fake api.anthropic.com) with a trade card and a plan card
         page.evaluate("backend.call('plan_clear')")
