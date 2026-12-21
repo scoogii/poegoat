@@ -2,6 +2,15 @@
 
 You never build anything on your PC. GitHub Actions builds, tests and publishes every release. Installed copies of PoeGoat find the new release by themselves.
 
+## Normal flow: a pull request, then merge
+
+1. On a branch, make the changes, run `python scripts/bump_version.py patch` (or `minor`/`major`), and add a `## vX.Y.Z` section to the top of `CHANGELOG.md`. That section becomes the release notes.
+2. Open a pull request. **Actions → ci** runs the full Windows build on it.
+3. Review the changelog and the changes, then **merge**.
+4. That's the release. Because the merge changed `__version__` on `main`, **Actions → release** creates the `vX.Y.Z` tag on the merged commit and publishes it about 10 minutes later. A merge that doesn't change the version never releases, and a version that's already released is skipped.
+
+## Or: push a tag by hand
+
 ```
 python scripts/bump_version.py patch      # or: minor | major | 1.2.3
 git commit -am "Release v0.3.1"
