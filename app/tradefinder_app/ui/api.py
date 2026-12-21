@@ -34,6 +34,17 @@ _KIND = {QueryError: "input", pob.PobError: "input", CharacterSyncError: "sync",
          ClaudeApiError: "claude", KeyFormatError: "input", ValueError: "input", Cancelled: "cancelled"}
 
 
+def _limits_for_diagnostics(b: Dict[str, Any]) -> Dict[str, Any]:
+    """Rate-limit state per policy (no bodies, no cookies): what the trade site allowed and what was used."""
+    out: Dict[str, Any] = {"summary": b.get("text"), "waiting": b.get("waiting")}
+    for k, p in (b.get("policies") or {}).items():
+        out[k] = {"policy": p.get("policy"), "level": p.get("level"), "from_server": p.get("known"),
+                  "429_in_a_row": p.get("consecutive_429"),
+                  "windows": [f"{w['rule']} {w['used']}/{w['allowed']} (max {w['max']}) per {w['period']:g}s"
+                              for w in p.get("windows") or []]}
+    return out
+
+
 class Api:
     def __init__(self, ctx: AppContext):
         self._ctx = ctx
@@ -299,6 +310,7 @@ class Api:
                 "os": platform.platform(), "pywebview": pwv, "demo": c.demo, "scorer": c.scorer.status(),
                 "has_build": b is not None, "build": (b or {}).get("summary"),
                 "signin": c.shell.signin_status() if c.shell else None, "prices": c.prices.status(),
+                "trade_limits": _limits_for_diagnostics(c.trade.trade_budget()),
                 "settings": safe, "logs": str(applog.logs_dir() or "")}
         last = (applog.logs_dir() / "last_fetch.json") if applog.logs_dir() else None
         info["last_fetch_saved"] = bool(last and last.is_file())

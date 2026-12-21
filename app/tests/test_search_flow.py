@@ -269,3 +269,22 @@ class KeepCapsTests(unittest.TestCase):
         self.assertEqual(q["query"]["filters"]["trade_filters"]["filters"]["price"], {"max": 2})   # no option
         q = build_query(SearchRequest.from_dict({"slot": "ring", "max_price": 2, "currency": "exalted"}))
         self.assertEqual(q["query"]["filters"]["trade_filters"]["filters"]["price"]["option"], "exalted")
+
+
+class DiagnosticsTests(unittest.TestCase):
+    def test_rate_limit_state_is_in_diagnostics_and_log(self):
+        import tempfile
+        from pathlib import Path
+        from tradefinder_app.ui.api import Api
+        from tradefinder_app.ui.demo_server import build_demo_context
+        ctx = build_demo_context(Path(tempfile.mkdtemp(prefix="tf-diag-")), claude=False)
+        ctx.trade.transport.latency = 0
+        try:
+            ctx.trade.run_search(REQ)
+            text = Api(ctx).call("diagnostics")["data"]
+            self.assertIn('"trade_limits"', text)
+            self.assertIn("Ip 1/4 (max 5) per 10s", text)
+            self.assertIn("rate limit search: server rules trade-search-request-limit", text)   # INFO log line
+            self.assertNotIn("DemoQ1d", text)                                                    # no bodies
+        finally:
+            ctx.close()
