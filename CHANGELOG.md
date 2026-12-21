@@ -7,6 +7,18 @@ before it can be published (see RELEASING.md).
 
 **Fixes**
 - After updating, PoeGoat could keep showing the previous version's screens (no Ask Claude, no Sign out). Updates now always load the new interface.
+- Trade Finder hits the trade site's rate limit far less often. PoeGoat now paces itself before reaching the limit, sends every request (yours and Ask Claude's) through one queue, fetches 10 listings at a time and reuses results from the last 5 minutes. A countdown shows only when it really has to wait.
+- Searches for crossbow added fire damage, and for Spirit on body armour, returned nothing because the wrong stat was searched for those items. They now use the right one.
+- Ring and other searches no longer fill up with listings that break your resistance caps: **Keep my resistances capped** (on by default) adds the resistance you need, and if every result still fails, one click adds the fix.
+- Ask Claude always ends with an answer and a recommendation, even after many searches. It now does at most 4 trade searches per question.
+- The budget now says what it counts: "ex (any currency)", the default, includes listings priced in divine or chaos; "exalted only" skips them.
+
+**New**
+- **Cancel** a search with the button or **Esc**. You keep whatever was already scored. Starting a new search cancels the old one.
+- A new search form: pick a gear slot from your build and the stats it needs are filled in, each with a short reason. Edit stats as chips, add any stat by typing, and set one budget with a currency picker and a live ≈ conversion.
+- The quick request understands more ways of writing things ("hp", "light res", "30%", "1.5 div", "ring 2").
+- Results show which item each listing replaces, the key changes (+27 chaos res, −5 life) and whether your res stays capped. Sort by score, price or score per ex, hide failing listings, and **Load more** when you want more.
+- A small trade budget meter, recent searches you can re-run with one click, and rate-limit details in Settings → Copy diagnostics.
 
 ## v0.4.0
 
