@@ -28,7 +28,7 @@ from .trade.client import (DEFAULT_MAX_RESULTS, FETCH_BATCH, FIRST_PAGE, HARD_MA
 from .trade.query import QueryError, SearchRequest, StatWant, build_query, estimate_complexity, query_hash
 from .trade.ratelimit import RateLimitHalted
 from .trade.scheduler import TradeScheduler
-from .trade.stats import SLOTS, STATS, resolve_stat
+from .trade.stats import SLOTS, STATS, item_index, resolve_stat
 from .trade.modtext import mod_text, mod_texts
 from .trade.transport import Transport, TransportError
 
@@ -72,6 +72,9 @@ class Row:
     replaces: Optional[str] = None      # "Ring 2: Cataclysm Grasp (Lazuli Ring)" (the item it was scored against)
     deltas: List[str] = field(default_factory=list)      # "+27 chaos res", "-5 life" (vs the replaced item)
     caps: str = ""                      # "ok" = keeps res capped, "fail" = breaks a cap/requirement, "" = unknown   # required "and" minimums it clearly misses
+    # v0.4.3 tooltip-style cards: mods per section, in game order ({"kind": "implicit", "lines": [...]})
+    mod_sections: List[Dict[str, Any]] = field(default_factory=list)
+    req_level: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -150,16 +153,42 @@ def rank_rows(rows: List[Row]) -> List[Row]:
     return out
 
 
+# Tooltip sections, top to bottom. Fractured/desecrated/crafted lines sit with the explicits in game.
+_MOD_SECTIONS = (("enchantMods", "enchant", "enchant"), ("implicitMods", "implicit", "implicit"),
+                 ("runeMods", "rune", "rune"), ("fracturedMods", "fractured", "explicit"),
+                 ("explicitMods", "", "explicit"), ("desecratedMods", "desecrated", "explicit"),
+                 ("craftedMods", "crafted", "explicit"))
+
+
+def mod_sections(item: Dict[str, Any]) -> "tuple[List[str], List[Dict[str, Any]]]":
+    """(flat mod list with "(tag)" suffixes, [{"kind", "lines": [{"text", "tag"}]}] grouped like the tooltip)."""
+    mods: List[str] = []
+    sections: List[Dict[str, Any]] = []
+    for key, tag, kind in _MOD_SECTIONS:
+        for m in mod_texts(item.get(key)):
+            text = clean_mod(m)
+            mods.append(text + (f" ({tag})" if tag else ""))
+            if not sections or sections[-1]["kind"] != kind:
+                sections.append({"kind": kind, "lines": []})
+            sections[-1]["lines"].append({"text": text, "tag": tag})
+    return mods, sections
+
+
+def _req_level(item: Dict[str, Any]) -> Optional[int]:
+    for r in item.get("requirements") or []:
+        try:
+            if isinstance(r, dict) and str(r.get("name")) == "Level":
+                return int(float(r["values"][0][0]))
+        except (KeyError, IndexError, TypeError, ValueError):
+            return None
+    return None
+
+
 def make_row(result: Dict[str, Any], score: ScoreResult, price_ex: Optional[float], link: str) -> Row:
     item = result.get("item") or {}
     listing = result.get("listing") or {}
     price = listing.get("price") or {}
-    mods: List[str] = []
-    for key, tag in (("enchantMods", "enchant"), ("implicitMods", "implicit"), ("runeMods", "rune"),
-                     ("fracturedMods", "fractured"), ("explicitMods", ""), ("desecratedMods", "desecrated"),
-                     ("craftedMods", "crafted")):
-        for m in mod_texts(item.get(key)):
-            mods.append(clean_mod(m) + (f" ({tag})" if tag else ""))
+    mods, sections = mod_sections(item)
     return Row(
         rank=0, listing_id=str(result.get("id", "")), name=mod_text(item.get("name")),
         base=mod_text(item.get("baseType")) or mod_text(item.get("typeLine")), rarity=str(item.get("rarity", "")),
@@ -169,7 +198,8 @@ def make_row(result: Dict[str, Any], score: ScoreResult, price_ex: Optional[floa
         mods=mods, score=score.score, verdict=score.verdict, summary=score.summary, reasons=score.reasons,
         fails=score.fails, scored_slot=score.slot, open_link=link, explain=score.explain,
         replaces=score.replaces, deltas=_deltas(score.summary) if not score.fails else [],
-        caps="fail" if score.fails else ("ok" if "keeps res capped" in (score.summary or "") else ""))
+        caps="fail" if score.fails else ("ok" if "keeps res capped" in (score.summary or "") else ""),
+        mod_sections=sections, req_level=_req_level(item))
 
 
 _DELTA_RX = re.compile(r"^[+\-−]\d")
@@ -569,6 +599,21 @@ class TradeFinderService:
             return []
         changed = []
         for key, need in self.scorer.res_needs(prof, slot).items():
+            if req.groups:                      # trade-site groups: the minimum goes in an "and" group
+                gi = req.and_group()
+                have = next((s for s in req.stats if s.key == key and s.group == gi), None) or \
+                    next((s for s in req.stats if s.key == key and req.group_type(s) == "count"), None)
+                if have is None:
+                    req.stats.append(StatWant(key=key, min=need["min"], group=gi))
+                elif have.group != gi or have.min is None or have.min < need["min"]:
+                    have.min, have.group = need["min"], gi
+                    if have.max is not None and have.max < have.min:
+                        have.max = None
+                else:
+                    continue
+                changed.append({"key": key, "min": need["min"], "slot": slot, "why": need["why"],
+                                "label": f"{STATS[key].short} ≥ {need['min']:g}"})
+                continue
             have = next((s for s in req.stats if s.key == key), None)
             if have is None:
                 req.stats.append(StatWant(key=key, min=need["min"]))
@@ -681,7 +726,7 @@ class TradeFinderService:
         slot = max(set(slots), key=slots.count) if slots else self._cap_slot(req)
         if prof is None or not slot:
             return None
-        have = {s.key: s.min for s in req.stats if not s.optional}
+        have = {s.key: s.min for s in req.stats if req.group_type(s) == "and"}
         add = [{"key": k, "min": v["min"], "label": f"{STATS[k].short} ≥ {v['min']:g}"}
                for k, v in self.scorer.res_needs(prof, slot).items() if (have.get(k) or 0) < v["min"]]
         if not add:
@@ -860,6 +905,16 @@ class TradeFinderService:
                 break
         return out
 
+    def item_names(self, uniques=()) -> Dict[str, List[Dict[str, Any]]]:
+        """Base types (scorer bases.json) and unique names (poe.ninja, if loaded) for the item search box."""
+        mod = getattr(self.scorer, "mod", None)
+        try:
+            bases = mod.bases() if mod is not None and hasattr(mod, "bases") else {}
+        except Exception:
+            applog.log.exception("could not read bases.json")
+            bases = {}
+        return item_index(bases, uniques)
+
     def load_leagues(self) -> List[Dict[str, Any]]:
         sess_league = self.settings()["league"]
         return TradeClient(self.scheduler, sess_league).leagues()
@@ -875,21 +930,33 @@ def restrictive_filters(req: SearchRequest) -> List[str]:
     """Best guess at why a search found nothing, most likely culprit first (no extra requests)."""
     slot = SLOTS[req.slot]
     out: List[tuple] = []
-    for s in req.stats:
+    wanted = req.wanted()
+    for s in wanted:
         key = resolve_stat(s.key, req.slot)                    # what was really searched (weapon added fire...)
         label = STATS[key].label if key in STATS else key
         bound = f" ≥ {s.min:g}" if s.min is not None else ""
-        if key not in slot.stats:
+        if s.max is not None:
+            bound += f" ≤ {s.max:g}"
+        if slot.stats and key not in slot.stats:
             out.append((0, 0, f"{label}{bound}: doesn't normally roll on a {slot.label.lower()}"))
         elif key in RARE_STATS:
             out.append((1, RARE_STATS[key], f"{label}{bound}: a rare mod here, needs a high tier"))
         elif s.min is not None:
             out.append((2, -float(s.min), f"{label}{bound}"))
-    if req.match == "all" and len([s for s in req.stats if not s.optional]) >= 4:
-        out.append((3, 0, f"{len(req.stats)} stats required together: try 'at least {len(req.stats) - 1}'"))
+    nots = [s for s in req.stats if req.group_type(s) == "not"]
+    if nots:
+        out.append((3, 1, "excluded: " + ", ".join(_short_label(s.key) for s in nots)))
+    required = [s for s in wanted if req.group_type(s) == "and"]
+    if len(required) >= 4:
+        out.append((3, 0, f"{len(required)} stats required together: try a Count group with 'at least "
+                          f"{len(required) - 1}'"))
+    if req.base_type or req.name:
+        out.append((4, -1, f"only {req.name or req.base_type}"))
     if req.max_price is not None:
         cur = "ex equivalent" if req.currency is None else f"{req.currency} only"
         out.append((4, 0, f"price ≤ {req.max_price:g} {cur}"))
+    if req.min_item_level or req.max_item_level or req.min_quality:
+        out.append((4, 1, "item level / quality filters"))
     if req.instant_only:
         out.append((5, 0, "instant buyout only"))
     return [t for *_, t in sorted(out)]
@@ -898,7 +965,16 @@ def restrictive_filters(req: SearchRequest) -> List[str]:
 def describe_request(req: SearchRequest) -> str:
     """'Ring 2: life 80+, chaos res 10+ · ≤ 50 ex' for recent searches."""
     slot = req.target_slot or SLOTS[req.slot].label
-    stats = ", ".join(f"{_short_label(s.key)}{f' {s.min:g}+' if s.min is not None else ''}" for s in req.stats[:4])
+    if req.name or req.base_type:
+        item = req.name or req.base_type
+        slot = item if req.slot == "any" else f"{slot} ({item})"
+
+    def one(s: StatWant) -> str:
+        t = ("no " if req.group_type(s) == "not" else "") + _short_label(s.key)
+        if s.min is not None and s.max is not None:
+            return f"{t} {s.min:g}–{s.max:g}"
+        return t + (f" {s.min:g}+" if s.min is not None else f" ≤{s.max:g}" if s.max is not None else "")
+    stats = ", ".join(one(s) for s in req.stats[:4])
     if len(req.stats) > 4:
         stats += f" +{len(req.stats) - 4}"
     cur = {None: "ex", "exalted": "ex", "divine": "div", "chaos": "c"}.get(req.currency, req.currency or "")

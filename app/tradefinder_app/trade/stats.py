@@ -129,6 +129,8 @@ class SlotDef:
 
 _W = ("proj_levels", "added_fire_local", "ele_dmg_attacks", "fire_dmg", "ignite_mag", "empty_prefix", "empty_suffix")
 SLOTS: Dict[str, SlotDef] = {s.key: s for s in [
+    # "Any": no category filter (needs a stat, base type or unique name; the scorer works out the slot).
+    SlotDef("any", "Any", "", None, (), "Any"),
     SlotDef("ring", "Ring", "accessory.ring", None, tuple(_RES + _ATTR + ["mana", "all_attr", "added_fire_attacks",
                                                                           "empty_prefix", "empty_suffix"])),
     SlotDef("amulet", "Amulet", "accessory.amulet", "Amulet",
@@ -205,6 +207,35 @@ STAT_ALIASES: Dict[str, str] = {
     "free suffix": "empty_suffix", "free suffixes": "empty_suffix", "ignite magnitude": "ignite_mag",
     "fire dmg": "fire_dmg", "added fire": "added_fire_attacks", "fire to attacks": "added_fire_attacks",
 }
+
+
+# bases.json item class -> Trade Finder slot (item search typeahead)
+CLASS_TO_SLOT: Dict[str, str] = {
+    "Ring": "ring", "Amulet": "amulet", "Belt": "belt", "Helmet": "helmet", "Body Armour": "body",
+    "Gloves": "gloves", "Boots": "boots", "Focus": "focus", "Buckler": "buckler", "Quiver": "quiver",
+    "Crossbow": "crossbow", "Bow": "bow", "Spear": "spear", "Warstaff": "warstaff", "Two Hand Mace": "twomace",
+    "One Hand Mace": "onemace", "Sceptre": "sceptre", "Staff": "staff", "Wand": "wand", "Talisman": "talisman",
+    "Jewel": "jewel",
+}
+
+
+def item_index(bases: Dict[str, str], uniques=()) -> Dict[str, List[dict]]:
+    """Names for the item search box: base types (scorer bases.json) and unique names (poe.ninja).
+
+    bases: {base name: item class}; uniques: iterable of {"name", "base"} dicts. Only items whose class
+    maps to a Trade Finder slot are listed, so picking one always sets a valid category."""
+    out_b = sorted(({"name": n, "slot": CLASS_TO_SLOT[c]} for n, c in (bases or {}).items() if c in CLASS_TO_SLOT),
+                   key=lambda x: x["name"])
+    seen, out_u = set(), []
+    for u in uniques or ():
+        name, base = str(u.get("name") or "").strip(), str(u.get("base") or "").strip()
+        slot = CLASS_TO_SLOT.get((bases or {}).get(base, ""))
+        if not name or not slot or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        out_u.append({"name": name, "base": base, "slot": slot})
+    out_u.sort(key=lambda x: x["name"])
+    return {"bases": out_b, "uniques": out_u}
 
 
 def slots_for_ui() -> List[dict]:

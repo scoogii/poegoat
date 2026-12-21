@@ -90,7 +90,7 @@ def _check(v: Optional[float], rng: Dict[str, Any]) -> Optional[bool]:
 
 
 def check_listing(query: Dict[str, Any], listing: Dict[str, Any], parse_lines: ParseFn,
-                  groups: Tuple[str, ...] = ("and", "count"), include_pseudo: bool = True) -> List[str]:
+                  groups: Tuple[str, ...] = ("and", "count", "not"), include_pseudo: bool = True) -> List[str]:
     """Return human-readable failures (empty list = matches, as far as we can tell).
 
     include_pseudo=True emulates the site (demo mock, tests). The live sanity check passes False:
@@ -111,6 +111,11 @@ def check_listing(query: Dict[str, Any], listing: Dict[str, Any], parse_lines: P
                 if _check(v, rng) is False:
                     bound = f"≥ {rng['min']:g}" if rng.get("min") is not None else f"≤ {rng['max']:g}"
                     fails.append(f"{_label(f['id'])} {v:g} (needs {bound})")
+        elif g["type"] == "not":
+            for f in filters:
+                v = stat_value(item, f["id"], parse_lines, cache, include_pseudo)
+                if v and _check(v, f.get("value") or {}) is True:      # 0 = the item doesn't have it
+                    fails.append(f"has {_label(f['id'])} (excluded)")
         elif g["type"] == "count":
             need = (g.get("value") or {}).get("min")
             if need is None:

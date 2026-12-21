@@ -13,7 +13,7 @@ from ..trade.query import QueryError, SearchRequest
 from ..trade.stats import SLOTS, STAT_ALIASES, STATS
 
 GEAR_SLOTS = ["Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt", "Weapon 1"]
-TRADE_SLOTS = list(SLOTS)
+TRADE_SLOTS = [k for k in SLOTS if k != "any"]
 TOP_N_DEFAULT, TOP_N_MAX = 5, 8
 MAX_SEARCHES = 4          # search_trade calls per question (enforced below; also stated in the system prompt)
 
@@ -132,7 +132,7 @@ def _stat_key(name: str) -> Optional[str]:
 
 def build_request(q: Dict[str, Any]) -> Dict[str, Any]:
     slot = str(q.get("slot") or "").lower()
-    if slot not in SLOTS:
+    if slot not in TRADE_SLOTS:
         raise QueryError(f"unknown slot {q.get('slot')!r}; use one of {', '.join(TRADE_SLOTS)}")
     stats = []
     for k, v in (q.get("stats") or {}).items():

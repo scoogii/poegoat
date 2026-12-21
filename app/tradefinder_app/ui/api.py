@@ -176,6 +176,12 @@ class Api:
     def _m_recent_searches(self) -> Any:
         return self._ctx.trade.recent_searches(10)
 
+    def _m_item_names(self) -> Dict[str, Any]:
+        """Item search typeahead: base types from the scorer, unique names from poe.ninja when loaded."""
+        db = getattr(self._ctx.prices, "db", None)
+        uniques = list(getattr(db, "u_by_name", {}).values()) if db is not None else []
+        return self._ctx.trade.item_names(uniques)
+
     def _m_load_leagues(self) -> Any:
         return self._ctx.trade.load_leagues()
 

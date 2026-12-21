@@ -17,7 +17,9 @@ COST_PER_STAT = 4             # PoB2 budget per stat filter
 COST_PER_FILTER = 3           # PoB2 budget per extra (non-stat) filter
 VALID_CURRENCIES = {None, "exalted", "chaos", "divine", "aug", "transmute", "regal", "vaal", "annul",
                     "alch", "mirror", "exalted_divine"}
-RARITIES = {"any", "nonunique", "unique"}
+RARITIES = {"any", "nonunique", "normal", "magic", "rare", "unique"}
+GROUP_TYPES = ("and", "count", "not")     # the trade site's "weighted" groups aren't supported (yet)
+MAX_NAME = 80
 TARGET_SLOTS = {"Helmet", "Body Armour", "Gloves", "Boots", "Belt", "Amulet", "Ring 1", "Ring 2", "Weapon 1",
                 "Weapon 2"}
 
@@ -32,6 +34,14 @@ class StatWant:
     min: Optional[float] = None
     max: Optional[float] = None
     optional: bool = False                  # "nice to have": goes in a count group (at least one of them)
+    group: int = 0                          # index into SearchRequest.groups (only used when groups are given)
+
+
+@dataclass
+class StatGroup:
+    """One stat filter group, like the trade site's: and / count (at least `min`) / not."""
+    type: str = "and"
+    min: Optional[int] = None               # count groups only
 
 
 @dataclass
@@ -50,6 +60,20 @@ class SearchRequest:
     max_req_level: Optional[int] = None     # don't show gear you can't wear yet
     target_slot: Optional[str] = None       # scorer slot to compare with, e.g. "Ring 2" (not sent to the site)
     keep_caps: bool = False                 # add the res minimums that keep your caps (service expands it)
+    # v0.4.3 trade-site style filters. When `groups` is empty, stats use the older match/optional model.
+    groups: List[StatGroup] = field(default_factory=list)
+    base_type: Optional[str] = None         # query.type, e.g. "Amethyst Ring"
+    name: Optional[str] = None              # query.name, a unique's name, e.g. "Headhunter"
+    max_item_level: Optional[int] = None
+    min_quality: Optional[int] = None
+    corrupted: Optional[bool] = None        # None = any, False = not corrupted, True = corrupted only
+    min_price: Optional[float] = None
+    collapse: bool = False                  # "Collapse listings by account"
+
+    def __post_init__(self) -> None:
+        if self.corrupted is None and self.exclude_corrupted:
+            self.corrupted = False
+        self.exclude_corrupted = self.corrupted is False
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "SearchRequest":
@@ -60,12 +84,26 @@ class SearchRequest:
                 stats.append(s)
             elif s.get("enabled", True):
                 stats.append(StatWant(key=s["key"], min=_num(s.get("min")), max=_num(s.get("max")),
-                                      optional=bool(s.get("optional"))))
+                                      optional=bool(s.get("optional")), group=int(s.get("group") or 0)))
+        groups = []
+        for g in d.pop("groups", None) or []:
+            if isinstance(g, StatGroup):
+                groups.append(g)
+            else:
+                mn = _num(g.get("min"))
+                groups.append(StatGroup(type=str(g.get("type") or "and"), min=None if mn is None else int(mn)))
         known = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
-        for k in ("max_price",):
+        for k in ("max_price", "min_price"):
             if k in known:
                 known[k] = _num(known[k])
-        for k in ("min_item_level", "max_req_level"):
+        for k in ("base_type", "name"):
+            if k in known:
+                known[k] = (str(known[k]).strip() or None) if known[k] is not None else None
+        if known.get("corrupted") in ("", "any"):
+            known["corrupted"] = None
+        elif isinstance(known.get("corrupted"), str):
+            known["corrupted"] = known["corrupted"].lower() in ("true", "yes", "1")
+        for k in ("min_item_level", "max_req_level", "max_item_level", "min_quality"):
             if k in known and known[k] not in (None, ""):
                 known[k] = int(float(known[k]))
             elif k in known:
@@ -76,10 +114,29 @@ class SearchRequest:
             known["currency"] = None
         if "count_min" in known:
             known["count_min"] = int(float(known["count_min"] or 1))
-        return cls(stats=stats, **known)
+        return cls(stats=stats, groups=groups, **known)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+    # ---- stat groups
+    def group_type(self, s: StatWant) -> str:
+        """'and' / 'count' / 'not' for a stat (the legacy model: optional = a count group)."""
+        if not self.groups:
+            return "count" if s.optional or self.match == "count" else "and"
+        return self.groups[s.group].type if 0 <= s.group < len(self.groups) else "and"
+
+    def and_group(self) -> int:
+        """Index of the first "and" group, adding one if there is none (keep_caps adds stats there)."""
+        for i, g in enumerate(self.groups):
+            if g.type == "and":
+                return i
+        self.groups.append(StatGroup("and"))
+        return len(self.groups) - 1
+
+    def wanted(self) -> List[StatWant]:
+        """Stats a listing should have (everything except "not" groups)."""
+        return [s for s in self.stats if self.group_type(s) != "not"]
 
 
 def _num(v: Any) -> Optional[float]:
@@ -104,28 +161,54 @@ def _range(mn: Optional[float], mx: Optional[float]) -> Dict[str, float]:
 def validate(req: SearchRequest) -> None:
     if req.slot not in SLOTS:
         raise QueryError(f"Unknown slot {req.slot!r}")
+    for k in ("base_type", "name"):
+        v = getattr(req, k)
+        if v is not None and (len(v) > MAX_NAME or any(c in v for c in "\r\n\t")):
+            raise QueryError(f"That item name is too long or has odd characters: {v[:40]!r}")
+    if req.slot == "any" and not (req.stats or req.base_type or req.name):
+        raise QueryError("Pick an item category, type an item name, or add a stat filter first")
     if req.rarity not in RARITIES:
         raise QueryError(f"Unknown rarity {req.rarity!r}")
     if req.currency not in VALID_CURRENCIES:
         raise QueryError(f"Unknown currency {req.currency!r}")
     if req.max_price is not None and req.max_price <= 0:
         raise QueryError("Max price must be greater than 0")
+    if req.min_price is not None and req.min_price < 0:
+        raise QueryError("Min price must be 0 or more")
+    if req.min_price is not None and req.max_price is not None and req.min_price > req.max_price:
+        raise QueryError("Min price is larger than max price")
+    if req.min_item_level and req.max_item_level and req.min_item_level > req.max_item_level:
+        raise QueryError("Min item level is larger than max item level")
+    if req.min_quality is not None and not (0 <= req.min_quality <= 30):
+        raise QueryError("Quality must be between 0 and 30")
     if req.match not in ("all", "count"):
         raise QueryError("match must be 'all' or 'count'")
     if req.target_slot is not None and req.target_slot not in TARGET_SLOTS:
         raise QueryError(f"Unknown gear slot {req.target_slot!r}")
+    for g in req.groups:
+        if g.type not in GROUP_TYPES:
+            raise QueryError(f"Unknown stat group type {g.type!r}")
     seen = set()
     for s in req.stats:
         if s.key not in STATS:
             raise QueryError(f"Unknown stat {s.key!r}")
-        if s.key in seen:
+        if req.groups and not 0 <= s.group < len(req.groups):
+            raise QueryError(f"{STATS[s.key].label}: unknown stat group {s.group}")
+        where = (s.group if req.groups else 0, s.key)
+        if where in seen:
             raise QueryError(f"Stat {STATS[s.key].label} is listed twice")
-        seen.add(s.key)
+        seen.add(where)
         for v in (s.min, s.max):
             if v is not None and v < 0:
                 raise QueryError(f"{STATS[s.key].label}: values must be 0 or more")
         if s.min is not None and s.max is not None and s.min > s.max:
             raise QueryError(f"{STATS[s.key].label}: min is larger than max")
+    if req.groups:
+        for i, g in enumerate(req.groups):
+            n = sum(1 for s in req.stats if s.group == i)
+            if g.type == "count" and n and not (g.min is not None and 1 <= g.min <= n):
+                raise QueryError(f"Count group: 'at least' must be between 1 and {n}")
+        return
     required = [s for s in req.stats if not s.optional]
     if req.match == "count" and required and not (1 <= req.count_min <= len(required)):
         raise QueryError(f"'At least N' must be between 1 and {len(required)}")
@@ -141,42 +224,61 @@ def build_query(req: SearchRequest) -> Dict[str, Any]:
         if rng:
             f["value"] = rng
         return f
-    stat_filters = [flt(s) for s in req.stats if not s.optional]
-    nice = [flt(s) for s in req.stats if s.optional]
-
     groups: List[Dict[str, Any]] = []
-    if stat_filters:
-        if req.match == "count":
-            groups.append({"type": "count", "value": {"min": req.count_min}, "filters": stat_filters})
-        else:
-            groups.append({"type": "and", "filters": stat_filters})
-    if nice:                                  # nice-to-haves: at least one of them (scorer ranks the rest)
-        groups.append({"type": "count", "value": {"min": 1}, "filters": nice})
+    if req.groups:                            # trade-site style: one query group per form group, in order
+        for i, g in enumerate(req.groups):
+            fl = [flt(s) for s in req.stats if s.group == i]
+            if not fl:
+                continue
+            grp: Dict[str, Any] = {"type": g.type, "filters": fl}
+            if g.type == "count":
+                grp["value"] = {"min": g.min}
+            groups.append(grp)
+    else:
+        stat_filters = [flt(s) for s in req.stats if not s.optional]
+        nice = [flt(s) for s in req.stats if s.optional]
+        if stat_filters:
+            if req.match == "count":
+                groups.append({"type": "count", "value": {"min": req.count_min}, "filters": stat_filters})
+            else:
+                groups.append({"type": "and", "filters": stat_filters})
+        if nice:                              # nice-to-haves: at least one of them (scorer ranks the rest)
+            groups.append({"type": "count", "value": {"min": 1}, "filters": nice})
 
-    type_filters: Dict[str, Any] = {"category": {"option": slot.category}}
+    type_filters: Dict[str, Any] = {}
+    if slot.category:                         # "any" category: no category filter
+        type_filters["category"] = {"option": slot.category}
     if req.rarity != "any":
         type_filters["rarity"] = {"option": req.rarity}
-    if req.min_item_level:
-        type_filters["ilvl"] = {"min": req.min_item_level}
+    ilvl = _range(req.min_item_level or None, req.max_item_level or None)
+    if ilvl:
+        type_filters["ilvl"] = ilvl
+    if req.min_quality:
+        type_filters["quality"] = {"min": req.min_quality}
     filters: Dict[str, Any] = {"type_filters": {"filters": type_filters}}
-    if req.exclude_corrupted:
-        filters["misc_filters"] = {"filters": {"corrupted": {"option": "false"}}}
+    if req.corrupted is not None:
+        filters["misc_filters"] = {"filters": {"corrupted": {"option": "true" if req.corrupted else "false"}}}
     if req.max_req_level:
         filters["req_filters"] = {"filters": {"lvl": {"max": req.max_req_level}}}
-    if req.max_price is not None:
-        price: Dict[str, Any] = {"max": req.max_price}
+    trade: Dict[str, Any] = {}
+    if req.max_price is not None or req.min_price:
+        price: Dict[str, Any] = _range(req.min_price or None, req.max_price)
         if req.currency:                       # omitted option == Exalted Orb Equivalent (PoB2 currencyTable)
             price["option"] = req.currency
-        filters["trade_filters"] = {"filters": {"price": price}}
+        trade["price"] = price
+    if req.collapse:                           # same key as the PoE1 site; not verified on trade2 yet
+        trade["collapse"] = {"option": "true"}
+    if trade:
+        filters["trade_filters"] = {"filters": trade}
 
-    body = {
-        "query": {
-            "status": {"option": "securable" if req.instant_only else "available"},
-            "stats": groups if groups else [{"type": "and", "filters": []}],
-            "filters": filters,
-        },
-        "sort": {"price": "asc"},
-    }
+    query: Dict[str, Any] = {"status": {"option": "securable" if req.instant_only else "available"}}
+    if req.name:
+        query["name"] = req.name
+    if req.base_type:
+        query["type"] = req.base_type
+    query["stats"] = groups if groups else [{"type": "and", "filters": []}]
+    query["filters"] = filters
+    body = {"query": query, "sort": {"price": "asc"}}
     c = estimate_complexity(body)
     if c > MAX_COMPLEXITY:
         raise QueryError(f"Query too complex ({c} > {MAX_COMPLEXITY}); untick some stats")
@@ -253,8 +355,9 @@ def parse_request_text(text: str, base: Optional[SearchRequest] = None) -> Tuple
     t = _normalise(text)
     notes: List[str] = []
     req = SearchRequest.from_dict(base.to_dict()) if base else SearchRequest(slot="ring")
-    req.stats = []
+    req.stats, req.groups = [], []
     req.match, req.target_slot = "all", None
+    req.base_type = req.name = None
 
     # price first, then remove it so "50 ex" isn't read as a stat value
     m = _PRICE_RX.search(t) or _PRICE_TRAILING_RX.search(t)
@@ -268,7 +371,7 @@ def parse_request_text(text: str, base: Optional[SearchRequest] = None) -> Tuple
     if re.search(r"\b(instant|buyout|securable|merchant)\b", t):
         req.instant_only = True
     if re.search(r"\b(not corrupted|uncorrupted|no corrupt(?:ed|ion)?|non.?corrupted)\b", t):
-        req.exclude_corrupted = True
+        req.exclude_corrupted, req.corrupted = True, False
     if re.search(r"\bunique\b", t) and not re.search(r"\bnon.?unique\b", t):
         req.rarity = "unique"
     elif re.search(r"\b(rare|magic|non.?unique)\b", t):

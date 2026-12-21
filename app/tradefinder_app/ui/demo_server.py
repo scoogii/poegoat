@@ -131,7 +131,8 @@ class DemoTransport:
                 self._429 = False
                 return HttpResponse(429, {**self.limits.headers("search", penalty=4), "retry-after": "4"},
                                     '{"error":{"code":3,"message":"Rate limit exceeded"}}')
-            ids = [i for i, l in self.by_id.items() if self._within_price(l, body) and self._matches_stats(l, body)]
+            ids = [i for i, l in self.by_id.items()
+                   if self._within_price(l, body) and self._matches_item(l, body) and self._matches_stats(l, body)]
             return HttpResponse(200, self.limits.headers("search"),
                                 json.dumps({"id": "DemoQ1d", "result": ids, "total": len(ids) + 41 if ids else 0}))
         if path.startswith("/api/trade2/fetch/"):
@@ -159,10 +160,19 @@ class DemoTransport:
             self.listings.append(c)
             self.by_id[c["id"]] = c
 
+    @staticmethod
+    def _matches_item(listing, body):
+        """query.type (base type) and query.name (unique name), like the site."""
+        q = (body or {}).get("query") or {}
+        item = listing.get("item") or {}
+        if q.get("type") and q["type"] != item.get("baseType"):
+            return False
+        return not q.get("name") or q["name"] == item.get("name")
+
     def _matches_stats(self, listing, body):
         if self.parse_lines is None or not body:
             return True
-        return not check_listing(body, listing, self.parse_lines, groups=("and", "count"))
+        return not check_listing(body, listing, self.parse_lines, groups=("and", "count", "not"))
 
     RATES = {"exalted": 1.0, "divine": 150.0, "chaos": 12.5}     # same as the demo's poe.ninja data
 

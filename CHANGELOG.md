@@ -14,6 +14,21 @@ before it can be published (see RELEASING.md).
 **Fixes**
 - Cannon listings were scored against the crossbow in weapon set 1 and marked down for the crossbow mods they don't have (such as "% increased Elemental Damage with Attacks"). They're now scored against the weapon in the same weapon set.
 
+## v0.4.3
+
+**New**
+- The Trade Finder now works like the official trade site: a search bar with item names (bases and uniques), **Item Category**, **Search**, **Clear** and **Show/Hide filters**, then filter sections you can open and close (Type, Equipment / Requirements, Stat and Trade Filters). Sections in use show a count.
+- **Clear** empties every filter in one click, with **Undo**. Your results stay until the next search.
+- Stat filters work like the site's: **And**, **Count** and **Not** groups, with min *and* max for every stat, a tick box to switch one off, and **+ Add group**.
+- More filters: rarity (normal, magic, rare, unique), item level max, quality, corrupted yes/no/any, a minimum price, and collapse listings by account.
+- Listings look like the in-game tooltip: rarity-coloured name, implicit / rune / explicit mods, the asking price and when it was listed. PoeGoat's score, "vs Ring 2", the key changes and res capped ✓ sit in a slim strip on top; **Why** opens on demand.
+
+**Fixes**
+- A much calmer form: the build helper is one **Fill from my build ▾** menu (blockers are listed there), each stat's reason is a small ⓘ instead of lines of text, and the quick request is a small **Type it instead…** link.
+- Clicking anywhere on a listing opens its **Why**, not just the arrow.
+- After **Fill from my build** with Ring 2, listings are now scored against Ring 2, not whichever ring they'd improve most.
+- Fits a smaller window: the search bar and filters wrap instead of crowding.
+
 ## v0.4.2
 
 **Fixes**
