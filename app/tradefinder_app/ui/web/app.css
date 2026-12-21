@@ -86,7 +86,7 @@ nav{display:flex;flex-direction:column;gap:3px}
 .tag-warn{color:var(--orange);border-color:rgba(217,143,62,.4);background:rgba(217,143,62,.08)}
 .tag-ok{color:var(--green);border-color:rgba(76,191,139,.4);background:rgba(76,191,139,.08)}
 .tag-muted{color:var(--muted);border-color:var(--line2)}
-.tag-bad{color:#ff8a80;border-color:rgba(224,100,92,.45);background:rgba(224,100,92,.08);font-size:10px;vertical-align:2px;margin-left:6px}
+.tag-bad{color:#ff8a80;border-color:rgba(224,100,92,.45);background:rgba(224,100,92,.08);font-size:10px;vertical-align:2px;margin-left:6px;white-space:nowrap;flex-shrink:0;overflow:visible;text-overflow:clip;max-width:none}
 .result.mismatch .result-main{opacity:.6}
 
 /* forms */
@@ -452,3 +452,5 @@ details.override[open] summary{color:var(--text)}
 .plan-sheet .v-ok,.stat-table.mini .v-ok{color:var(--green)}
 .label .ex{text-transform:none;letter-spacing:0;font-weight:400;color:var(--dim)}
 .chat-empty .chat-suggest{justify-content:center;margin-top:10px}
+
+.mism-line{margin:2px 0 4px}.mism-line .tag-bad{margin-left:0}

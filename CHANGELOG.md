@@ -3,6 +3,12 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.4.2
+
+**Fixes**
+- Trade Finder no longer marks good listings as "doesn't match filter". PoeGoat was re-checking the trade site's own totals (like total life) and counting them slightly differently; it now trusts the site for those and only double-checks the item's own mods.
+- The "doesn't match filter" tag is no longer cut off next to long item names.
+
 ## v0.4.1
 
 **Fixes**

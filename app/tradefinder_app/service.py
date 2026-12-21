@@ -121,7 +121,7 @@ def flag_filter_mismatches(rows: List[Row], results: List[Dict[str, Any]], body:
         if not listing:
             continue
         try:
-            fails = match.check_listing(body, listing, parse_lines, groups=("and",))
+            fails = match.check_listing(body, listing, parse_lines, groups=("and",), include_pseudo=False)
         except Exception:                     # a sanity check must never fail the search
             applog.log.exception("filter check failed for listing %s", row.listing_id)
             continue

@@ -198,17 +198,12 @@ class ServiceTests(unittest.TestCase):
         res = svc.run_search(REQ)
         rows = res["rows"]
         self.assertEqual(len(rows), 8)
-        # TradeSite ignores stat filters, so the client-side check must flag and sink the misses
-        bad = {r["name"] for r in rows if r["filter_mismatch"]}
-        self.assertEqual(bad, {"Grim Band", "Cinder Whorl", "Hollow Turn", "Ember Grip"})
-        self.assertEqual(res["filter_mismatches"], 4)
-        n_ok = len(rows) - len(bad)
-        self.assertFalse(any(r["filter_mismatch"] for r in rows[:n_ok]))      # all mismatches sorted last
-        for part in (rows[:n_ok], rows[n_ok:]):
-            scores = [r["score"] for r in part]
-            self.assertEqual(scores, sorted(scores, reverse=True))
-        grim = next(r for r in rows if r["name"] == "Grim Band")
-        self.assertEqual(grim["reasons"][0], "Doesn't match filter: Chaos Resistance 0 (needs ≥ 10)")
+        # REQ's stats are pseudo totals. The live check trusts the site for those (v0.4.2): its totals
+        # count things the mod text doesn't show, and flagging them mislabelled valid listings.
+        self.assertEqual(res["filter_mismatches"], 0)
+        self.assertFalse(any(r["filter_mismatch"] for r in rows))
+        scored = [r["score"] for r in rows if r["score"] is not None]
+        self.assertEqual(scored, sorted(scored, reverse=True))
         top = {r["name"]: r for r in rows}
         self.assertGreater(top["Doom Loop"]["score"], 7)                # README worked example: 7.7
         self.assertEqual(top["Viper Coil"]["verdict"], "hard fail")       # README: breaks the res caps
@@ -270,3 +265,17 @@ class ServiceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveSanityCheckTrustsPseudo(unittest.TestCase):
+    """The live check must not second-guess the site's pseudo totals (v0.4.1 flagged valid rings)."""
+
+    def test_pseudo_skipped_explicit_checked(self):
+        from tradefinder_app.trade.match import check_listing
+        parse = lambda lines: {"life": 50.0, "cold_res": 5.0}
+        listing = {"item": {"explicitMods": ["+50 to maximum Life", "+5% to Cold Resistance"]}}
+        pseudo_q = {"query": {"stats": [{"type": "and", "filters": [
+            {"id": "pseudo.pseudo_total_life", "value": {"min": 117}}]}]}}
+        self.assertTrue(check_listing(pseudo_q, listing, parse, groups=("and",)))                       # emulation: fails
+        self.assertEqual(check_listing(pseudo_q, listing, parse, groups=("and",), include_pseudo=False), [])  # live: trusted
+

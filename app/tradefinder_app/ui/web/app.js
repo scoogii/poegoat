@@ -489,8 +489,8 @@ function resultRow(x){
   return `<div class="result ${open ? 'open' : ''} ${mism ? 'mismatch' : ''} ${x.caps === 'fail' ? 'failing' : ''}" data-id="${esc(x.listing_id)}">
     <div class="result-main" role="button" tabindex="0" aria-expanded="${open}">
       <div class="score ${scoreClass(x.score)}" title="${esc(x.verdict || 'not scored')}"><b>${x.score == null ? '–' : x.score.toFixed(1)}</b><small>${esc(VERDICT_SHORT[x.verdict] || (x.score == null ? 'N/A' : ''))}</small></div>
-      <div class="rmain"><div class="item-name">${esc(x.name || x.base)} <span class="item-base">${esc(x.name ? x.base : '')}${x.ilvl ? ` · ilvl ${x.ilvl}` : ''}</span> ${mism}</div>
-        ${vs}${deltas ? `<div class="deltas">${deltas}</div>` : ''}${caps}</div>
+      <div class="rmain"><div class="item-name">${esc(x.name || x.base)} <span class="item-base">${esc(x.name ? x.base : '')}${x.ilvl ? ` · ilvl ${x.ilvl}` : ''}</span></div>
+        ${mism ? `<div class="mism-line">${mism}</div>` : ''}${vs}${deltas ? `<div class="deltas">${deltas}</div>` : ''}${caps}</div>
       <div class="price">${price}${eq}</div>
       <div class="row-actions"><button class="btn btn-sm btn-ghost" data-act="plan" title="Add to the what-if plan: checks caps, attributes and Spirit with your other planned changes">+ Plan</button>
         <button class="btn btn-sm" data-act="open" title="Open this listing's search on the trade site">Open on trade site</button>
