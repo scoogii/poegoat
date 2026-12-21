@@ -82,6 +82,14 @@ STATS: Dict[str, StatDef] = {s.key: s for s in [
             source="ee2", note="local weapon mod; the trade site compares the average of the two numbers"),
     StatDef("ele_dmg_attacks", "% increased Elemental Damage with Attacks", None, "explicit.stat_387439868", "%",
             source="ee2"),
+    # grenade weapons (crossbows, cannons): EE2 stats.ndjson, commit a025aeb
+    StatDef("grenade_proj", "Grenade Skills Fire additional Projectiles", None, "explicit.stat_1980802737",
+            source="ee2", note="'Grenade Skills Fire an additional Projectile' counts as 1"),
+    StatDef("grenade_twice", "% chance for Grenades to activate a second time", None, "explicit.stat_538981065", "%",
+            source="ee2"),
+    StatDef("grenade_cdr", "% increased Cooldown Recovery Rate for Grenade Skills", None, "explicit.stat_1544773869",
+            "%", source="ee2"),
+    StatDef("grenade_dmg", "% increased Grenade Damage", None, "explicit.stat_3131442032", "%", source="ee2"),
 ]}
 
 SHORT_LABELS: Dict[str, str] = {
@@ -93,7 +101,8 @@ SHORT_LABELS: Dict[str, str] = {
     "proj_levels": "Projectile levels", "stun_threshold": "Stun threshold", "life_pct": "% Life",
     "armour_flat": "Armour", "fire_dmg": "Fire damage %", "ignite_mag": "Ignite magnitude",
     "added_fire_attacks": "Added fire (attacks)", "added_fire_local": "Added fire (weapon)",
-    "ele_dmg_attacks": "Ele dmg w/ attacks",
+    "ele_dmg_attacks": "Ele dmg w/ attacks", "grenade_proj": "Extra grenade", "grenade_twice": "Grenade twice %",
+    "grenade_cdr": "Grenade CDR", "grenade_dmg": "Grenade dmg %",
 }
 
 

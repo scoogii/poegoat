@@ -637,7 +637,9 @@ class TradeFinderService:
         req, body, league, fmt, results = sess.req, sess.body, sess.league, sess.fmt, sess.results
         status(f"Scoring {len(results)} listings…", None)
         profile = self.profile()
-        slot = SLOTS[req.slot].scorer_slot      # None for rings: the scorer picks the ring it improves most
+        # The slot picked in "Fill from my build" (e.g. Ring 2), else the category's slot; None = the scorer
+        # picks (rings: the one it improves most; "Any": from the base type).
+        slot = req.target_slot or SLOTS[req.slot].scorer_slot
         self._apply_rates()                       # live poe.ninja rates may have changed since the last search
         rates = self._rates()
         rows = []
