@@ -28,7 +28,7 @@ from .trade.client import (DEFAULT_MAX_RESULTS, FETCH_BATCH, FIRST_PAGE, HARD_MA
 from .trade.query import QueryError, SearchRequest, build_query, estimate_complexity, query_hash
 from .trade.ratelimit import RateLimitHalted
 from .trade.scheduler import TradeScheduler
-from .trade.stats import SLOTS, STATS
+from .trade.stats import SLOTS, STATS, resolve_stat
 from .trade.modtext import mod_text, mod_texts
 from .trade.transport import Transport, TransportError
 
@@ -68,7 +68,8 @@ class Row:
     scored_slot: Optional[str]
     open_link: str
     explain: str = ""
-    filter_mismatch: List[str] = field(default_factory=list)   # required "and" minimums it clearly misses
+    filter_mismatch: List[str] = field(default_factory=list)
+    replaces: Optional[str] = None      # "Ring 2: Cataclysm Grasp (Lazuli Ring)" (the item it was scored against)   # required "and" minimums it clearly misses
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -164,7 +165,8 @@ def make_row(result: Dict[str, Any], score: ScoreResult, price_ex: Optional[floa
         price_amount=price.get("amount"), price_currency=price.get("currency"), price_ex=price_ex,
         seller=mod_text((listing.get("account") or {}).get("name")), indexed=str(listing.get("indexed") or ""),
         mods=mods, score=score.score, verdict=score.verdict, summary=score.summary, reasons=score.reasons,
-        fails=score.fails, scored_slot=score.slot, open_link=link, explain=score.explain)
+        fails=score.fails, scored_slot=score.slot, open_link=link, explain=score.explain,
+        replaces=score.replaces)
 
 
 def unreadable_row(result: Any, err: Exception, link: str) -> Row:
@@ -587,7 +589,7 @@ class TradeFinderService:
         req, body, league, fmt, results = sess.req, sess.body, sess.league, sess.fmt, sess.results
         status(f"Scoring {len(results)} listings…", None)
         profile = self.profile()
-        slot = req.target_slot or SLOTS[req.slot].scorer_slot
+        slot = SLOTS[req.slot].scorer_slot      # None for rings: the scorer picks the ring it improves most
         self._apply_rates()                       # live poe.ninja rates may have changed since the last search
         rates = self._rates()
         rows = []
@@ -792,6 +794,36 @@ class TradeFinderService:
     def load_leagues(self) -> List[Dict[str, Any]]:
         sess_league = self.settings()["league"]
         return TradeClient(self.scheduler, sess_league).leagues()
+
+
+# Mods that only a few bases/tiers roll: the usual reason a search finds nothing.
+RARE_STATS = {"proj_levels": 1, "spirit": 2, "move_speed": 3, "ignite_mag": 4, "added_fire_local": 5,
+              "ele_dmg_attacks": 6, "cast_speed": 7, "all_ele_res_mod": 8, "life_pct": 9, "empty_prefix": 10,
+              "empty_suffix": 11, "all_attr": 12, "stun_threshold": 13, "added_fire_attacks": 14}
+
+
+def restrictive_filters(req: SearchRequest) -> List[str]:
+    """Best guess at why a search found nothing, most likely culprit first (no extra requests)."""
+    slot = SLOTS[req.slot]
+    out: List[tuple] = []
+    for s in req.stats:
+        key = resolve_stat(s.key, req.slot)                    # what was really searched (weapon added fire...)
+        label = STATS[key].label if key in STATS else key
+        bound = f" ≥ {s.min:g}" if s.min is not None else ""
+        if key not in slot.stats:
+            out.append((0, 0, f"{label}{bound}: doesn't normally roll on a {slot.label.lower()}"))
+        elif key in RARE_STATS:
+            out.append((1, RARE_STATS[key], f"{label}{bound}: a rare mod here, needs a high tier"))
+        elif s.min is not None:
+            out.append((2, -float(s.min), f"{label}{bound}"))
+    if req.match == "all" and len([s for s in req.stats if not s.optional]) >= 4:
+        out.append((3, 0, f"{len(req.stats)} stats required together: try 'at least {len(req.stats) - 1}'"))
+    if req.max_price is not None:
+        cur = "ex equivalent" if req.currency is None else f"{req.currency} only"
+        out.append((4, 0, f"price ≤ {req.max_price:g} {cur}"))
+    if req.instant_only:
+        out.append((5, 0, "instant buyout only"))
+    return [t for *_, t in sorted(out)]
 
 
 def describe_request(req: SearchRequest) -> str:

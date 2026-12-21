@@ -39,6 +39,7 @@ class ScoreResult:
     slot: Optional[str] = None
     price_ex: Optional[float] = None
     explain: str = ""
+    replaces: Optional[str] = None         # "Ring 2: Cataclysm Grasp (Lazuli Ring)": what it was scored against
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -207,8 +208,10 @@ class ScorerAdapter:
             explain = m.explain(res)
         except Exception:
             explain = ""
-        return ScoreResult(round(float(res.score), 1), reasons, verdict, summary, list(res.fails), list(res.fixes),
-                           res.slot, res.price_ex, explain)
+        out = ScoreResult(round(float(res.score), 1), reasons, verdict, summary, list(res.fails), list(res.fixes),
+                          res.slot, res.price_ex, explain)
+        out.replaces = f"{res.slot}: {res.old.label}" if res.old is not None else f"{res.slot} (empty)"
+        return out
 
 
 # ============================================================================
