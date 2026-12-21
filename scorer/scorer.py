@@ -89,7 +89,19 @@ CONFIG: Dict[str, Any] = {
         "aoe": 1.2,
         "reload_speed": 2.0,
         "extra_bolt": 40.0,
+        # grenades (PoE2 1.0 wording verified against Exiled-Exchange-2 stats.ndjson, see MOD_RULES)
+        "grenade_proj": 60.0,       # "Grenade Skills Fire an additional Projectile"
+        "grenade_twice": 1.5,       # per 1% "Grenades have #% chance to activate a second time"
+        "grenade_cdr": 2.5,         # per 1% increased Cooldown Recovery Rate for Grenade Skills
+        "grenade_duration": 0.3,    # per 1% increased Skill Effect Duration for Grenade Skills
+        "grenade_cd_uses": 25.0,    # "Grenade Skills have +# Cooldown Use(s)"
+        "grenade_levels": 45.0,     # "+# to Level of all Grenade Skill Gems"
+        "phys_as_fire": 6.0,        # per 1% "Gain #% of Physical Damage as Extra Fire Damage"
+        "phys_to_fire": 1.0,        # per 1% "#% of Physical Damage Converted to Fire Damage"
     },
+    # A weapon set whose skills convert physical to fire (Oil Grenade's oil ground) scales physical
+    # weapon damage into fire/ignite: physical weights on that set are multiplied by this.
+    "phys_to_fire_bonus": 1.25,
     # offensive weights are multiplied by this when the build does NOT use the mechanic
     "irrelevant_factor": 0.2,
     # Pain-point multipliers: applied when the condition holds for the build
@@ -175,6 +187,11 @@ TRADE_STATS = {
     "armour_flat_global": ("explicit.stat_809229260", "+# to Armour"),
     "armour_to_ele": (None, "+#% of Armour also applies to Elemental Damage"),  # TODO: id not verified
     "life_pct":    ("explicit.stat_983749596", "#% increased maximum Life"),
+    # grenade weapon mods: EE2 stats.ndjson (commit a025aeb)
+    "grenade_proj": ("explicit.stat_1980802737", "Grenade Skills Fire an additional Projectile"),
+    "grenade_twice": ("explicit.stat_538981065", "Grenades have #% chance to activate a second time"),
+    "grenade_cdr": ("explicit.stat_1544773869", "#% increased Cooldown Recovery Rate for Grenade Skills"),
+    "grenade_dmg": ("explicit.stat_3131442032", "#% increased Grenade Damage"),
 }
 
 # =============================================================================
@@ -254,7 +271,25 @@ MOD_RULES: List[Tuple[str, Any]] = [
     (rf"^regenerate {N}% of maximum life per second$", lambda m: {"life_regen_pct": float(m[1])}),
     (rf"^{N}% (increased|reduced) life recovery from flasks$", lambda m: {"flask_life": _sgn(m[2]) * float(m[1])}),
     (rf"^{N}% (increased|reduced) mana regeneration rate$", lambda m: {"mana_regen": _sgn(m[2]) * float(m[1])}),
-    (rf"^{N}% (increased|reduced) cooldown recovery rate(?: for grenade skills)?$", lambda m: {"cdr": _sgn(m[2]) * float(m[1])}),
+    (rf"^{N}% (increased|reduced) cooldown recovery rate$", lambda m: {"cdr": _sgn(m[2]) * float(m[1])}),
+    # grenades (EE2 stats.ndjson: explicit.stat_1980802737 / 538981065 / 1544773869 / 1365232741 / 2250681686,
+    # rune.stat_3268281424); Redemption, Trarthan Cannon and grenade jewels use this wording
+    (r"^grenade skills fire an additional projectile$", lambda m: {"grenade_proj": 1.0}),
+    (rf"^grenade skills fire {N} additional projectiles$", lambda m: {"grenade_proj": float(m[1])}),
+    (rf"^grenades have {N}% chance to activate a second time$", lambda m: {"grenade_twice": float(m[1])}),
+    (r"^grenades activate a second time$", lambda m: {"grenade_twice": 100.0}),
+    (rf"^{N}% (increased|reduced) cooldown recovery rate for grenade skills$",
+     lambda m: {"grenade_cdr": _sgn(m[2]) * float(m[1])}),
+    (rf"^{N}% (increased|reduced) skill effect duration for grenade skills$",
+     lambda m: {"grenade_duration": _sgn(m[2]) * float(m[1])}),
+    (rf"^grenade skills have {N} cooldown uses?$", lambda m: {"grenade_cd_uses": float(m[1])}),
+    (rf"^{N} to level of all grenade skill(?: gem)?s$", lambda m: {"grenade_levels": float(m[1])}),
+    (rf"^gain {N}% of physical damage as extra fire damage$", lambda m: {"phys_as_fire": float(m[1])}),
+    (rf"^attacks gain {N}% of damage as extra fire damage$", lambda m: {"gain_as_fire": float(m[1])}),
+    (rf"^{N}% of physical damage converted to fire damage$", lambda m: {"phys_to_fire": float(m[1])}),
+    # Redemption's Explosive Rhythm / Fervour: recognised, not weighted (PoB models it)
+    (r"^gain 1 explosive rhythm every \d+ times? you use a grenade skill$", lambda m: {}),
+    (r"^remove all explosive rhythm on reaching \d+ to gain explosive fervour for \d+ seconds$", lambda m: {}),
     (rf"^{N}% (increased|reduced) area of effect$", lambda m: {"aoe": _sgn(m[2]) * float(m[1])}),
     (rf"^{N}% (increased|reduced) rarity of items found$", lambda m: {"rarity": _sgn(m[2]) * float(m[1])}),
     (rf"^{N}% of armour also applies to elemental damage$", lambda m: {"armour_to_ele": float(m[1])}),
@@ -284,12 +319,17 @@ STAT_LABEL = {
     "cdr": "% cooldown recovery", "aoe": "% AoE", "rarity": "% rarity", "armour_to_ele": "% armour vs ele",
     "attr_req_reduction": "% reduced attr reqs", "reload_speed": "% reload speed", "extra_bolt": "extra bolt", "charm_slots": "charm slots",
     "armour_inc": "% inc armour (local/global)", "evasion_inc": "% inc evasion", "global_def_inc": "% global defences",
+    "grenade_proj": "extra grenade projectile", "grenade_twice": "% grenades activate twice",
+    "grenade_cdr": "% grenade cooldown recovery", "grenade_duration": "% grenade skill duration",
+    "grenade_cd_uses": "grenade cooldown uses", "grenade_levels": "grenade skill levels",
+    "phys_as_fire": "% phys as extra fire", "phys_to_fire": "% phys converted to fire",
 }
 OFFENCE_KEYS = ["proj_levels", "attack_levels", "fire_levels", "fire_dmg", "ele_dmg_attacks", "ele_dmg",
                 "attack_dmg", "proj_dmg", "crossbow_dmg", "grenade_dmg", "ignite_mag", "ignite_chance",
                 "ailment_duration", "gain_as_fire", "added_fire", "added_fire_attacks", "added_phys",
                 "added_phys_attacks", "added_other_ele", "phys_pct", "attack_speed", "crit_chance", "crit_dmg",
-                "cdr", "aoe", "reload_speed", "extra_bolt", "accuracy"]
+                "cdr", "aoe", "reload_speed", "extra_bolt", "accuracy", "grenade_proj", "grenade_twice", "grenade_cdr",
+                "grenade_duration", "grenade_cd_uses", "grenade_levels", "phys_as_fire", "phys_to_fire"]
 MISC_KEYS = ["charm_slots", "mana", "life_regen_flat", "life_regen_pct", "recoup", "flask_life", "move_speed",
              "armour_to_ele", "attr_req_reduction", "mana_regen", "rarity"]
 
@@ -797,6 +837,8 @@ class Profile:
         items_raw = {m.group(1): m.group(2) for m in re.finditer(r'<Item id="(\d+)"[^>]*>(.*?)</Item>', xml, re.S)}
         am = re.search(r'<Items [^>]*activeItemSet="(\d+)"', xml)
         active = am.group(1) if am else "1"
+        wm = re.search(r'<Items [^>]*weaponSet="(\d+)"', xml)
+        self.active_weapon_set = int(wm.group(1)) if wm else 1     # the set PoB had switched to
         sm = re.search(rf'<ItemSet [^>]*id="{active}"[^>]*>(.*?)</ItemSet>', xml, re.S)
         slot_xml = sm.group(1) if sm else xml
         self.slots: Dict[str, Item] = {}
@@ -808,10 +850,18 @@ class Profile:
                 if sname in SLOT_TO_CATEGORY and not it.category:
                     it.category = SLOT_TO_CATEGORY[sname]
                 self.slots[sname] = it
-        # skills
+        # skills (index = PoB's socket group number, counting disabled groups like PoB does)
         self.skill_groups: List[Dict[str, Any]] = []
-        for m in re.finditer(r"<Skill ([^>]*)>(.*?)</Skill>", xml, re.S):
+        bm = re.search(r'<Build [^>]*mainSocketGroup="(\d+)"', xml)
+        self.main_group = int(bm.group(1)) if bm else 1
+        self.main_group_sets: Optional[Dict[int, bool]] = None
+        sk = re.search(r'<Skills [^>]*activeSkillSet="(\d+)"', xml)
+        sset = re.search(rf'<SkillSet [^>]*id="{sk.group(1)}"[^>]*>(.*?)</SkillSet>', xml, re.S) if sk else None
+        for idx, m in enumerate(re.finditer(r"<Skill ([^>]*)>(.*?)</Skill>", sset.group(1) if sset else xml, re.S), 1):
             a = dict(re.findall(r'(\w+)="([^"]*)"', m.group(1)))
+            sets = {n: a.get(f"set{n}", "true") != "false" for n in (1, 2, 3)}
+            if idx == self.main_group:
+                self.main_group_sets = sets
             if a.get("enabled", "true") != "true":
                 continue
             gems = []
@@ -820,8 +870,16 @@ class Profile:
                 if ga.get("enabled", "true") == "true" and ga.get("nameSpec"):
                     gems.append((html.unescape(ga["nameSpec"]), int(float(ga.get("level", "1") or 1))))
             if gems:
-                self.skill_groups.append({"slot": a.get("slot", ""), "gems": gems})
+                self.skill_groups.append({"slot": html.unescape(a.get("slot", "")), "gems": gems, "sets": sets,
+                                          "index": idx, "main": idx == self.main_group})
         self.gem_names = {g for grp in self.skill_groups for g, _ in grp["gems"]}
+        # weapon-set passives (<WeaponSet1/2 nodes="..."/> inside the active <Spec>)
+        self.set_nodes: Dict[int, List[int]] = {}
+        tm = re.search(r'<Tree [^>]*activeSpec="(\d+)"', xml)
+        specs = re.findall(r"<Spec [^>]*>.*?</Spec>", xml, re.S)
+        spec = specs[int(tm.group(1)) - 1] if tm and 0 < int(tm.group(1)) <= len(specs) else (specs[0] if specs else "")
+        for n, ids in re.findall(r'<WeaponSet(\d) nodes="([^"]*)"', spec):
+            self.set_nodes[int(n)] = [int(x) for x in ids.split(",") if x.strip().isdigit()]
 
     # convenience
     def s(self, k: str, default: float = 0.0) -> float:
@@ -886,15 +944,54 @@ class Profile:
     def uniques(self) -> List[str]:
         return sorted({it.name for sn, it in self.slots.items() if it.rarity == "Unique" and sn in GEAR_SLOTS})
 
-    def flags(self) -> Dict[str, bool]:
-        names = " ".join(self.gem_names)
-        w1 = self.slots.get("Weapon 1")
+    # ---- weapon sets -------------------------------------------------------------------------
+    @property
+    def computed_weapon_set(self) -> int:
+        """The weapon set PoB computed the exported stats with: the active set if the main skill may be
+        used there, else the first set it is allowed in (PoB SkillsTab:GetSocketGroupWeaponSet)."""
+        sets = self.main_group_sets
+        if not sets or sets.get(self.active_weapon_set, True):
+            return self.active_weapon_set
+        return next((n for n in (1, 2, 3) if sets.get(n)), self.active_weapon_set)
+
+    def set_groups(self, weapon_set: int) -> List[Dict[str, Any]]:
+        """Enabled skill groups usable with that weapon set (PoB's per-group set1/set2/set3 flags)."""
+        out = []
+        for g in self.skill_groups:
+            if not g.get("sets", {}).get(weapon_set, True):
+                continue
+            ws = slot_weapon_set(g.get("slot") or "")
+            if ws and ws != weapon_set:           # a weapon's own default attack belongs to that weapon's set
+                continue
+            out.append(g)
+        return out
+
+    def set_skills(self, weapon_set: int) -> List[str]:
+        """Active skill names usable with that weapon set (first gem of each group, in PoB order)."""
+        return list(dict.fromkeys(g["gems"][0][0] for g in self.set_groups(weapon_set)))
+
+    def weapon_sets(self) -> List[int]:
+        """Weapon sets that hold a weapon (1 always counts)."""
+        out = [1]
+        for n in (2, 3):
+            if any(self.slots.get(weapon_set_slot(b, n)) for b in ("Weapon 1", "Weapon 2")):
+                out.append(n)
+        return out
+
+    def flags(self, weapon_set: Optional[int] = None) -> Dict[str, bool]:
+        """Mechanics the build uses. weapon_set=N looks only at skills usable with that set and its weapon."""
+        groups = self.skill_groups if weapon_set is None else self.set_groups(weapon_set)
+        names = " ".join(g for grp in groups for g, _ in grp["gems"]) if weapon_set is not None else " ".join(self.gem_names)
+        w1 = self.slots.get(weapon_set_slot("Weapon 1", weapon_set or 1))
         return {
             "fire": bool(re.search(r"Incendiary|Oil Grenade|Fire|Searing|Ignite|Flame|Wildfire|Explosive Grenade", names)),
             "ignite": bool(re.search(r"Ignite|Incendiary|Searing|Oil Grenade|Wildfire|Swift Affliction", names)),
             "grenade": "Grenade" in names,
             "projectile": bool(re.search(r"Shot|Grenade|Projectile|Bolt|Rounds", names)),
             "crossbow": bool(w1 and w1.category == "Crossbow"),
+            "cannon": weapon_kind(w1) == "Cannon",
+            # Oil Grenade's oil ground converts 100% of physical damage to fire (PoB act_str.lua statSet 2)
+            "phys_to_fire": "Oil Grenade" in names,
             "crit": self.s("CritChance") >= 20,
         }
 
@@ -923,6 +1020,44 @@ class Profile:
         sig |= {f"flag:{k}" for k, v in self.flags().items() if v}
         sig |= {f"weapon:{it.category}" for sn, it in self.slots.items() if sn in WEAPON_SLOTS and it.category}
         return sig
+
+
+def weapon_set_slot(slot: str, weapon_set: int) -> str:
+    """'Weapon 1', 2 -> 'Weapon 1 Swap' (PoB's slot names for weapon sets 1/2/3)."""
+    base = re.sub(r" (Swap|Set 3)$", "", slot)
+    return {1: base, 2: base + " Swap", 3: base + " Set 3"}.get(weapon_set, base)
+
+
+def slot_weapon_set(slot: str) -> Optional[int]:
+    """1/2/3 for a weapon slot of that set, None for other slots."""
+    if not slot or not slot.startswith("Weapon "):
+        return None
+    return 2 if slot.endswith(" Swap") else 3 if slot.endswith(" Set 3") else 1
+
+
+_POB_BASES: Optional[Dict[str, Any]] = None
+
+
+def pob_bases() -> Dict[str, Any]:
+    """{base name: [type, [level, str, dex, int], weapon or None, tags]} from pob_bases.json (PoB item data)."""
+    global _POB_BASES
+    if _POB_BASES is None:
+        try:
+            with open(os.path.join(HERE, "pob_bases.json"), encoding="utf-8") as f:
+                _POB_BASES = json.load(f)["bases"]
+        except (OSError, ValueError, KeyError):
+            _POB_BASES = {}
+    return _POB_BASES
+
+
+def weapon_kind(it: Optional[Item]) -> Optional[str]:
+    """'Cannon' for cannons (Trarthan Cannon, Redemption; PoB base tag 'cannon'), else the item category."""
+    if it is None:
+        return None
+    b = pob_bases().get(it.base or "")
+    if (b and "cannon" in (b[3] or [])) or re.search(r"\bCannon$", it.base or ""):
+        return "Cannon"
+    return it.category
 
 
 def apply_spirit_bonus(p: Profile, bonus: Optional[float] = None) -> Profile:
@@ -976,15 +1111,27 @@ RELEVANCE = {
     "ailment_duration": ["ignite"], "proj_levels": ["projectile"], "proj_dmg": ["projectile"],
     "crossbow_dmg": ["crossbow"], "grenade_dmg": ["grenade"], "extra_bolt": ["crossbow"],
     "reload_speed": ["crossbow"], "crit_chance": ["crit"], "crit_dmg": ["crit"],
+    "grenade_proj": ["grenade"], "grenade_twice": ["grenade"], "grenade_cdr": ["grenade"],
+    "grenade_duration": ["grenade"], "grenade_cd_uses": ["grenade"], "grenade_levels": ["grenade"],
+    "phys_as_fire": ["fire"], "phys_to_fire": ["fire"],
 }
 
 
-def derive_weights(p: Profile) -> Tuple[Dict[str, float], List[str]]:
+def derive_weights(p: Profile, weapon_set: Optional[int] = None) -> Tuple[Dict[str, float], List[str]]:
+    """Weights for this build. weapon_set=N: damage relevance from the skills that use weapon set N only
+    (grenades on a Redemption set, Incendiary Shot on a crossbow set), for scoring that set's weapon."""
     w = dict(CONFIG["weights"])
     notes = []
-    f = p.flags()
+    f = p.flags(weapon_set)
     on = [k for k, v in f.items() if v]
+    if weapon_set is not None:
+        notes.append(f"weapon set {weapon_set} skills: {', '.join(p.set_skills(weapon_set)) or 'none'}")
     notes.append(f"mechanics detected: {', '.join(on) or 'none'}")
+    if weapon_set is not None and f.get("phys_to_fire") and f.get("fire"):
+        m = CONFIG["phys_to_fire_bonus"]
+        for k in ("phys_pct", "added_phys", "added_phys_attacks"):
+            w[k] *= m
+        notes.append(f"physical weapon damage x{m:g} (Oil Grenade converts physical to fire, so it ignites)")
     for key, needs in RELEVANCE.items():
         if not any(f.get(n) for n in needs):
             w[key] *= CONFIG["irrelevant_factor"]
@@ -997,6 +1144,107 @@ def derive_weights(p: Profile) -> Tuple[Dict[str, float], List[str]]:
             notes.append(f"pain point {name}: {rule['stat']}={val:g} < {rule['below']} -> "
                          + ", ".join(f"{k} x{m}" for k, m in rule["mult"].items()))
     return w, notes
+
+
+# =============================================================================
+# Weapon sets: which skills, passives and weapons count for a set
+# =============================================================================
+_TREE: Optional[Dict[str, Any]] = None
+
+
+def tree_nodes() -> Dict[str, Any]:
+    """{node id (str): [name, kind, ascendancy, [stat lines]]} from tree_nodes.json (PoB 1_0 tree)."""
+    global _TREE
+    if _TREE is None:
+        try:
+            with open(os.path.join(HERE, "tree_nodes.json"), encoding="utf-8") as f:
+                _TREE = json.load(f)["nodes"]
+        except (OSError, ValueError, KeyError):
+            _TREE = {}
+    return _TREE
+
+
+def set_passive_stats(p: Profile, weapon_set: int) -> Tuple[Dict[str, float], List[str]]:
+    """Summed scorer stats of the passives allocated only for that weapon set (+ their stat lines)."""
+    nodes = tree_nodes()
+    lines: List[str] = []
+    for nid in p.set_nodes.get(weapon_set, []):
+        n = nodes.get(str(nid))
+        if n:
+            lines.extend(n[3])
+    return parse_mod_lines(lines)[0], lines
+
+
+SET_VIEW_KEYS = ("fire_res", "cold_res", "light_res", "chaos_res", "str", "dex", "int", "spirit", "life", "mana")
+_SET_VIEW_STAT = {"fire_res": "FireResist", "cold_res": "ColdResist", "light_res": "LightningResist",
+                  "chaos_res": "ChaosResist", "str": "Str", "dex": "Dex", "int": "Int", "spirit": "Spirit",
+                  "mana": "Mana"}
+
+
+def set_view(p: Profile, weapon_set: int) -> Profile:
+    """The profile as it is while `weapon_set` is active. PoB exports totals for one set only (the one the
+    main skill uses); for another set this swaps that set's weapons and set-only passives for the other's
+    (resistances, attributes, Spirit, life, mana; approximate). Same object when nothing changes."""
+    base = p.computed_weapon_set
+    if weapon_set == base or getattr(p, "view_weapon_set", None) == weapon_set:
+        return p
+    import copy as _copy
+    q = _copy.copy(p)
+    q.stats = dict(p.stats)
+    q.view_weapon_set = weapon_set
+    delta: Dict[str, float] = {}
+
+    def add(stats: Dict[str, float], sign: float):
+        for k in SET_VIEW_KEYS:
+            if stats.get(k):
+                delta[k] = delta.get(k, 0.0) + sign * stats[k]
+    for b in ("Weapon 1", "Weapon 2"):
+        old, new = p.slots.get(weapon_set_slot(b, base)), p.slots.get(weapon_set_slot(b, weapon_set))
+        if old:
+            add(old.stats, -1)
+        if new:
+            add(new.stats, +1)
+    add(set_passive_stats(p, base)[0], -1)
+    add(set_passive_stats(p, weapon_set)[0], +1)
+    for k, dv in delta.items():
+        if k == "life":
+            q.stats["Life"] = q.s("Life") + dv * (1 + p.life_inc / 100)
+        elif k.endswith("_res"):
+            key = _SET_VIEW_STAT[k]
+            u = p.s(key) + p.s(key + "OverCap") + dv
+            cap = p.res_cap(k[:-4])
+            q.stats[key], q.stats[key + "OverCap"] = min(u, cap), max(0.0, u - cap)
+        else:
+            q.stats[_SET_VIEW_STAT[k]] = q.s(_SET_VIEW_STAT[k]) + dv
+            if k == "spirit" and "SpiritUnreserved" in q.stats:
+                q.stats["SpiritUnreserved"] = q.s("SpiritUnreserved") + dv
+    return q
+
+
+def weights_for_slot(p: Profile, slot: str, weights: Optional[Dict[str, float]] = None
+                     ) -> Tuple[Dict[str, float], List[str]]:
+    """Weapon slots get damage weights from the skills that use that weapon set; other slots keep `weights`."""
+    ws = slot_weapon_set(slot)
+    if ws is None:
+        return (weights if weights is not None else derive_weights(p)[0]), []
+    w, notes = derive_weights(p, ws)
+    return w, notes
+
+
+def resolve_weapon_slot(p: Profile, item: Item, slot: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+    """Pick the weapon set a weapon candidate belongs to: the set whose weapon is the same kind (a cannon
+    next to your Redemption, a crossbow next to your crossbow). Returns (slot, note). A slot other than
+    'Weapon 1' (or None) is kept as given."""
+    if slot not in (None, "Weapon 1") or not item.category or item.category not in CATEGORY_TO_SLOTS \
+            or CATEGORY_TO_SLOTS[item.category] != ["Weapon 1"]:
+        return slot, None
+    kind = weapon_kind(item)
+    k1, k2 = weapon_kind(p.slots.get("Weapon 1")), weapon_kind(p.slots.get("Weapon 1 Swap"))
+    if k2 and kind == k2 and kind != k1:
+        sw = p.slots["Weapon 1 Swap"]
+        return "Weapon 1 Swap", (f"compared with weapon set 2 ({sw.label}): it's a {kind.lower()} like that one, "
+                                 f"used by {', '.join(p.set_skills(2)[:4]) or 'no skills'}")
+    return slot or "Weapon 1", None
 
 
 # =============================================================================
@@ -1370,11 +1618,30 @@ def candidate_slots(item: Item, forced: Optional[str]) -> List[str]:
     return CATEGORY_TO_SLOTS.get(item.category or "", [])
 
 
+def evaluate_in_slot(p: Profile, item: Item, slot: str, weights: Dict[str, float],
+                     bench: Optional[Benchmark]) -> Result:
+    """evaluate() with the weapon-set rules: a weapon slot is compared with the item in THAT slot, on the
+    character as it is while that set is active, with damage weights from the skills that use the set."""
+    ws = slot_weapon_set(slot)
+    if ws is None:
+        return evaluate(p, item, slot, weights, bench)
+    pv = set_view(p, ws)
+    w, wnotes = weights_for_slot(pv, slot, weights)
+    r = evaluate(pv, item, slot, w, bench if ws == p.computed_weapon_set else None)
+    skills = p.set_skills(ws)
+    r.notes.append(f"weapon set {ws}: scored for {', '.join(skills[:5]) or 'no skills'}"
+                   + ("" if ws == p.computed_weapon_set else " (stats shown are while this set is active)"))
+    return r
+
+
 def best_evaluation(p: Profile, item: Item, forced: Optional[str], weights, bench) -> Optional[Result]:
+    forced, route_note = resolve_weapon_slot(p, item, forced)
     slots = candidate_slots(item, forced)
     if not slots:
         return None
-    results = [evaluate(p, item, s, weights, bench) for s in slots]
+    results = [evaluate_in_slot(p, item, s, weights, bench) for s in slots]
+    if route_note:
+        results[0].notes.insert(0, route_note)
     results.sort(key=lambda r: (not r.fails, r.score, r.points), reverse=True)
     best = results[0]
     if len(results) > 1:
@@ -1545,16 +1812,34 @@ def slot_needs_detail(p: Profile, slot: str, bench: Optional[Benchmark]
         if ms:
             lines.append(f"movement speed {ms:.0f}%+")
             and_filters.append(f("move_speed", ms, f"keeps your {ms:.0f}% movement speed"))
-    if slot in ("Amulet", "Weapon 1"):
+    ws = slot_weapon_set(slot)
+    if ws is not None:
+        skills = p.set_skills(ws)
+        lines.insert(0, f"weapon set {ws}: used by {', '.join(skills) or 'no skills'}"
+                        + (" (the set your PoB stats are computed with)" if ws == p.computed_weapon_set else ""))
+    if slot == "Amulet" or ws is not None:
         pl = s.get("proj_levels", 0)
         if pl:
             lines.append(f"+{pl:.0f} projectile skill levels (keep)")
             and_filters.append(f("proj_levels", pl, f"keeps +{pl:.0f} to your projectile skill levels"))
-    if slot == "Weapon 1":
+    if ws is not None:
+        fl = p.flags(ws)
         if s.get("added_fire"):
             lines.append(f"added fire ≥ {s['added_fire']:.0f} avg, physical/ele-with-attacks %, ignite magnitude")
             count_filters.append(f("ele_dmg_attacks", 60, "your build scales elemental attack damage", "count"))
             count_filters.append(f("ignite_mag", 20, "your build ignites", "count"))
+        if fl.get("grenade"):
+            gren = [x for x in p.set_skills(ws) if "Grenade" in x]
+            have = ", ".join(f"{STAT_LABEL[k]} {s[k]:+g}" for k in ("grenade_proj", "grenade_twice", "grenade_cdr",
+                                                                   "grenade_dmg") if s.get(k))
+            lines.append(f"grenade mods for {', '.join(gren)}: extra grenade projectile, chance to activate a second "
+                         f"time, grenade cooldown recovery" + (f" (current: {have})" if have else ""))
+            count_filters.append(f("grenade_proj", 1, f"an extra grenade for {', '.join(gren)}", "count"))
+            count_filters.append(f("grenade_twice", 15, "grenades activating twice is more damage per use", "count"))
+            count_filters.append(f("grenade_cdr", 20, "faster grenade cooldowns", "count"))
+        if fl.get("phys_to_fire") and s.get("phys_pct"):
+            lines.append(f"physical damage {s['phys_pct']:.0f}%+ on the weapon (Oil Grenade converts it to fire, "
+                         f"so it ignites)")
     if slot in ("Ring 1", "Ring 2", "Gloves"):
         count_filters.append(f("added_fire_attacks", 1, "your attacks scale with added fire damage", "count"))
     if slot in ARMOUR_SLOTS:
@@ -2058,7 +2343,13 @@ def cmd_refs(args):
 # =============================================================================
 # What-if plan simulator
 # =============================================================================
-PLAN_SLOTS = [s for s in GEAR_SLOTS if s != "Weapon 1 Swap"]      # the swap set doesn't add stats
+PLAN_SLOTS = [s for s in GEAR_SLOTS if s != "Weapon 1 Swap"]      # weapon set 1 + the rest of the gear
+_NON_WEAPON_PLAN_SLOTS = [s for s in GEAR_SLOTS if s not in WEAPON_SLOTS]
+
+
+def plan_slots_for(weapon_set: int) -> List[str]:
+    """Slots whose items count while `weapon_set` is active: that set's weapons plus all other gear."""
+    return [weapon_set_slot("Weapon 1", weapon_set), weapon_set_slot("Weapon 2", weapon_set)] + _NON_WEAPON_PLAN_SLOTS
 ELE_KEYS = ("fire", "cold", "light")
 ATTRS = (("str", "Str"), ("dex", "Dex"), ("int", "Int"))
 _JEWELLERY_ARMOUR = ["Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt"]
@@ -2079,7 +2370,10 @@ _SLOT_ALIASES = {"ring1": "Ring 1", "ring 1": "Ring 1", "ring2": "Ring 2", "ring
                  "amu": "Amulet", "belt": "Belt", "helmet": "Helmet", "helm": "Helmet", "body": "Body Armour",
                  "body armour": "Body Armour", "body armor": "Body Armour", "chest": "Body Armour",
                  "gloves": "Gloves", "boots": "Boots", "weapon": "Weapon 1", "weapon 1": "Weapon 1",
-                 "weapon1": "Weapon 1", "weapon 1 swap": "Weapon 1 Swap"}
+                 "weapon1": "Weapon 1", "weapon 1 swap": "Weapon 1 Swap", "weapon swap": "Weapon 1 Swap",
+                 "swap": "Weapon 1 Swap", "swap weapon": "Weapon 1 Swap", "weapon set 2": "Weapon 1 Swap",
+                 "weapon 2 swap": "Weapon 2 Swap", "offhand": "Weapon 2", "off hand": "Weapon 2",
+                 "weapon 2": "Weapon 2", "offhand swap": "Weapon 2 Swap", "weapon set 1": "Weapon 1"}
 STAT_NAME = {"fire_res": "fire res", "cold_res": "cold res", "light_res": "lightning res", "chaos_res": "chaos res",
              "str": "Str", "dex": "Dex", "int": "Int", "spirit": "Spirit", "life": "life", "mana": "mana",
              "defence": "armour/evasion", "es": "energy shield"}
@@ -2091,7 +2385,7 @@ class PlanError(ValueError):
 
 def plan_slot(name: Any) -> str:
     n = re.sub(r"\s+", " ", str(name or "")).strip()
-    if n in GEAR_SLOTS:
+    if n in GEAR_SLOTS or n in WEAPON_SLOTS:
         return n
     s = _SLOT_ALIASES.get(n.lower())
     if not s:
@@ -2145,8 +2439,9 @@ def normalise_changes(changes: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any
         elif "slot" in ch:
             slot = plan_slot(ch["slot"])
             it = None if ch.get("item") is None else _plan_item(ch["item"], slot)
-            if slot == "Weapon 1 Swap":
-                notes.append("Weapon 1 Swap is the inactive weapon set: it doesn't change your stats")
+            if slot_weapon_set(slot) not in (None, 1):
+                notes.append(f"{slot} is weapon set {slot_weapon_set(slot)}: checked on your character while "
+                             f"that set is active (see weapon_sets)")
             out.append({"i": i, "kind": "item", "slot": slot, "item": it,
                         "label": label or (f"{slot} → {it.label}" if it else f"remove {slot}")})
         else:
@@ -2195,11 +2490,15 @@ def apply_plan_slots(p: Profile, changes: List[Dict[str, Any]]) -> Tuple[Dict[st
     return slots, tweaks
 
 
-def plan_sheet(p: Profile, slots: Dict[str, Optional[Item]], tweaks: Dict[str, float]) -> Dict[str, Any]:
-    """Every total that matters for hard constraints, recomputed from PoB's totals + per-slot deltas."""
+def plan_sheet(p: Profile, slots: Dict[str, Optional[Item]], tweaks: Dict[str, float],
+               weapon_set: Optional[int] = None) -> Dict[str, Any]:
+    """Every total that matters for hard constraints, recomputed from PoB's totals + per-slot deltas.
+    weapon_set: which set's weapons count (default: the set PoB's stats are computed with). Pass the
+    set_view() profile for a set other than that one."""
     d: Dict[str, float] = {}
     new_items = []
-    for slot in PLAN_SLOTS:
+    plan_slots = plan_slots_for(weapon_set or p.computed_weapon_set)
+    for slot in plan_slots:
         old, new = p.slots.get(slot), slots.get(slot)
         if old is new:
             continue
@@ -2222,7 +2521,7 @@ def plan_sheet(p: Profile, slots: Dict[str, Optional[Item]], tweaks: Dict[str, f
     ccap = p.res_cap("chaos")
     cu = p.s("ChaosResist") + p.s("ChaosResistOverCap") + d.get("chaos_res", 0) + t("chaos_res")
     sheet["chaos_res"] = {"uncapped": cu, "cap": ccap, "value": min(cu, ccap), "overcap": max(0.0, cu - ccap)}
-    red_total = sum(it.stats.get("attr_req_reduction", 0) for s, it in p.slots.items() if s in PLAN_SLOTS and it)
+    red_total = sum(it.stats.get("attr_req_reduction", 0) for s, it in p.slots.items() if s in plan_slots and it)
     red_new = red_total + d.get("attr_req_reduction", 0)
     for a, pk in ATTRS:
         req = p.s("Req" + pk)
@@ -2397,17 +2696,49 @@ def simulate_plan(p: Profile, changes: List[Dict[str, Any]], weights: Optional[D
     norm, notes = normalise_changes(changes)
     if weights is None:
         weights, _ = derive_weights(p)
+    main_set = p.computed_weapon_set
     before = plan_sheet(p, p.slots, {})
     slots, tweaks = apply_plan_slots(p, norm)
     after = plan_sheet(p, slots, tweaks)
+    # other weapon sets touched by the plan: the character while that set is active
+    other_sets = sorted({slot_weapon_set(c["slot"]) for c in norm if c.get("slot")} - {None, main_set})
+    set_sheets = {}
+    for ws in other_sets:
+        pv = set_view(p, ws)
+        b2, a2 = plan_sheet(pv, pv.slots, {}, ws), plan_sheet(pv, slots, tweaks, ws)
+        set_sheets[ws] = (pv, b2, a2)
     per_change = []
     for c in norm:
         s1, t1 = apply_plan_slots(p, [c])
-        per_change.append({"index": c["i"], "label": c["label"], "kind": c["kind"],
-                           "slot": c.get("slot"), "delta": sheet_delta(before, plan_sheet(p, s1, t1))})
+        ws = slot_weapon_set(c.get("slot") or "")
+        if ws in set_sheets:
+            pv, b2, _a2 = set_sheets[ws]
+            dl = sheet_delta(b2, plan_sheet(pv, s1, t1, ws))
+        else:
+            dl = sheet_delta(before, plan_sheet(p, s1, t1))
+        per_change.append({"index": c["i"], "label": c["label"], "kind": c["kind"], "slot": c.get("slot"),
+                           "weapon_set": ws, "delta": dl})
     viol = plan_violations(p, before, after)
     blocking = [v for v in viol if v["new"] or v["worse"]]
     contribs = _plan_points(p, before, after, weights)
+    weapon_sets = []
+    for ws, (pv, b2, a2) in set_sheets.items():
+        v2 = plan_violations(pv, b2, a2)
+        for v in v2:
+            v["text"] = f"[weapon set {ws}] {v['text']}"
+            v["weapon_set"] = ws
+        blk2 = [v for v in v2 if v["new"] or v["worse"]]
+        blocking += blk2
+        viol += blk2                     # shortfalls the active set already has are listed once, above
+        w2, _ = derive_weights(pv, ws)
+        for c in _plan_points(pv, b2, a2, w2):
+            c.text = f"[weapon set {ws}] {c.text}"
+            contribs.append(c)
+        clean2 = lambda sh: {k: v for k, v in sh.items() if not k.startswith("_")}
+        weapon_sets.append({"set": ws, "skills": p.set_skills(ws), "before": clean2(b2), "after": clean2(a2),
+                            "delta": sheet_delta(b2, a2), "ok": not blk2,
+                            "note": "approximate: PoB exports totals for one weapon set; use the PoB engine for "
+                                    "exact numbers"})
     points = sum(c.pts for c in contribs)
     raw = 5 + 5 * math.tanh(points / CONFIG["score_scale"])
     score = raw
@@ -2422,7 +2753,7 @@ def simulate_plan(p: Profile, changes: List[Dict[str, Any]], weights: Optional[D
             "changes": per_change, "violations": viol, "blocking": len(blocking),
             "ok": not blocking, "score": round(score, 1), "raw_score": round(raw, 2), "points": round(points, 1),
             "reasons": reasons, "fixes": plan_fixes(p, viol, slots, changed, bench), "notes": notes,
-            "quest_spirit": before["spirit"]["quest_bonus"]}
+            "quest_spirit": before["spirit"]["quest_bonus"], "weapon_set": main_set, "weapon_sets": weapon_sets}
 
 
 def plan_report(r: Dict[str, Any]) -> str:
@@ -2475,6 +2806,560 @@ def cmd_plan(args):
     print(plan_report(r))
     if args.json:
         print(json.dumps(r, indent=2, default=str))
+
+
+# =============================================================================
+# Character sheet: everything in the PoB export, compact (Ask Claude's get_character_detail)
+# =============================================================================
+SHEET_SECTIONS = ("items", "skills", "passives", "stats", "config")
+_ITEM_HEADER_KEYS = {
+    "unique id", "item level", "quality", "sockets", "rune", "levelreq", "implicits", "league", "crafted",
+    "prefix", "suffix", "selected variant", "has alt variant", "has alt variant two", "selected alt variant",
+    "selected alt variant two", "variant", "catalyst", "catalystquality", "radius", "limited to", "talisman tier",
+    "requires class", "item class", "selected base variant", "base variant", "has variants", "evasion",
+    "armour", "energy shield", "ward", "spirit", "charm slots", "item version", "corruptedimplicits",
+}
+_ITEM_FLAG_LINES = {"corrupted", "mirrored", "sanctified", "unidentified", "split", "fractured item",
+                    "desecrated item", "synthesised item"}
+_LINE_TAG_RX = re.compile(r"^\{([^}]*)\}")
+_SHEET_MOD_GROUPS = ("implicit", "rune", "enchant", "explicit", "corrupted")
+
+
+def _display_mod(raw: str, selected_variant: Optional[str]) -> Optional[Tuple[str, List[str]]]:
+    """PoB raw mod line -> (game-like text with rolled values, tags) or None if not active."""
+    line = html.unescape(raw.strip())
+    tags: List[str] = []
+    rng = 0.5
+    while True:
+        m = _LINE_TAG_RX.match(line)
+        if not m:
+            break
+        t = m.group(1)
+        if t.startswith("variant:"):
+            if selected_variant and selected_variant not in t[8:].split(","):
+                return None
+        elif t.startswith("range:"):
+            try:
+                rng = float(t[6:])
+            except ValueError:
+                pass
+        elif t.startswith("base:"):
+            return None                     # a base-variant name line, not a mod
+        elif not t.startswith("tags:"):
+            tags.append(t.lower())
+        line = line[m.end():]
+
+    def lerp(mm):
+        lo, hi = float(mm.group(1)), float(mm.group(2))
+        v = lo + (hi - lo) * rng
+        return str(int(round(v))) if abs(hi - lo) >= 1 or float(v).is_integer() else f"{v:.2f}"
+    line = _RANGE_VAL_RX.sub(lerp, line).strip()
+    return (line, tags) if line else None
+
+
+def parse_pob_item_full(raw: str) -> Dict[str, Any]:
+    """Every detail of one PoB item: rarity, name/base, ilvl, quality, sockets, runes, requirements and
+    the mods grouped as implicit / rune / enchant / explicit / corrupted (rolled values filled in)."""
+    text = re.sub(r"<ModRange[^>]*/>", "", raw)
+    lines = [l.strip() for l in html.unescape(text).strip().splitlines() if l.strip()]
+    it: Dict[str, Any] = {"rarity": "", "name": "", "base": "", "ilvl": None, "quality": None, "sockets": None,
+                          "runes": [], "level_req": None, "corrupted": False, "flags": [],
+                          "mods": {g: [] for g in _SHEET_MOD_GROUPS}}
+    i = 0
+    if lines and lines[0].lower().startswith("item class:"):
+        i = 1
+    if i < len(lines) and lines[i].lower().startswith("rarity:"):
+        it["rarity"] = lines[i].split(":", 1)[1].strip().title()
+        i += 1
+    names = []
+    while i < len(lines) and len(names) < 2:
+        l = lines[i]
+        m = re.match(r"^([A-Za-z][A-Za-z ]*?):\s*(.*)$", l)
+        if (m and m.group(1).lower() in _ITEM_HEADER_KEYS) or l.startswith("{"):
+            break
+        names.append(l)
+        i += 1
+    if len(names) == 2 and it["rarity"] in ("Rare", "Unique", "Relic"):
+        it["name"], it["base"] = names
+    elif names:
+        it["name"] = names[0]
+        it["base"] = names[-1] if len(names) == 2 else names[0]
+        if names[-1] not in pob_bases():
+            best = max((b for b in pob_bases() if b in names[-1]), key=len, default=None)
+            if best:
+                it["base"] = best
+    if len(names) == 2 and it["rarity"] not in ("Rare", "Unique", "Relic") and names[1] in pob_bases():
+        it["name"], it["base"] = names[0], names[1]
+    selected_variant = None
+    implicit_left = 0
+    for l in lines[i:]:
+        m = re.match(r"^([A-Za-z][A-Za-z ]*?):\s*(.*)$", l)
+        key = m.group(1).lower() if m else ""
+        if m and key in _ITEM_HEADER_KEYS:
+            val = m.group(2).strip()
+            if key == "item level":
+                it["ilvl"] = int(float(val)) if re.match(r"^\d+(\.\d+)?$", val) else val
+            elif key == "quality":
+                qm = re.search(r"(\d+)", val)
+                it["quality"] = int(qm.group(1)) if qm else None
+            elif key == "sockets":
+                it["sockets"] = val
+            elif key == "rune":
+                if val and val.lower() != "none":
+                    it["runes"].append(val)
+            elif key == "levelreq":
+                it["level_req"] = int(float(val)) if re.match(r"^\d+(\.\d+)?$", val) else None
+            elif key == "implicits":
+                implicit_left = int(val) if val.isdigit() else 0
+            elif key == "selected variant":
+                selected_variant = val
+            elif key == "league":
+                it["league"] = val
+            continue
+        if l.lower() in _ITEM_FLAG_LINES:
+            if l.lower() == "corrupted":
+                it["corrupted"] = True
+            else:
+                it["flags"].append(l)
+            continue
+        in_implicit = implicit_left > 0
+        if in_implicit:
+            implicit_left -= 1
+        d = _display_mod(l, selected_variant)
+        if not d:
+            continue
+        txt, tags = d
+        if "rune" in tags:
+            group = "rune"
+        elif "corrupted" in tags:
+            group = "corrupted"
+        elif "enchant" in tags:
+            group = "enchant"
+        elif in_implicit or "implicit" in tags:
+            group = "implicit"
+        else:
+            group = "explicit"
+        extra = [t for t in tags if t in ("fractured", "desecrated", "crafted", "mutated", "custom")]
+        it["mods"][group].append(txt + (f" ({', '.join(extra)})" if extra else ""))
+    b = pob_bases().get(it["base"])
+    req = {}
+    if b:
+        it["type"] = b[0]
+        lvl, st, dx, nt = b[1]
+        req = {k: v for k, v in (("level", lvl), ("str", st), ("dex", dx), ("int", nt)) if v}
+        if b[2]:
+            it["weapon_base"] = {"phys": f"{b[2][0]}-{b[2][1]}", "crit": b[2][2], "aps": b[2][3]}
+        if "cannon" in (b[3] or []):
+            it["kind"] = "Cannon"
+    if it["level_req"]:
+        req["level"] = it["level_req"]
+    it["req"] = req
+    it["mods"] = {g: v for g, v in it["mods"].items() if v}
+    return it
+
+
+def _attrs(s: str) -> Dict[str, str]:
+    return {k: html.unescape(v) for k, v in re.findall(r'([\w:]+)="([^"]*)"', s)}
+
+
+def _sheet_items(xml: str) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    items_raw = {m.group(1): m.group(2) for m in re.finditer(r'<Item id="(\d+)"[^>]*>(.*?)</Item>', xml, re.S)}
+    am = re.search(r'<Items [^>]*activeItemSet="(\d+)"', xml)
+    active = am.group(1) if am else "1"
+    sm = re.search(rf'<ItemSet [^>]*id="{active}"[^>]*>(.*?)</ItemSet>', xml, re.S)
+    out = []
+    for m in re.finditer(r"<Slot ([^>]*)/?>", sm.group(1) if sm else ""):
+        a = _attrs(m.group(1))
+        iid, slot = a.get("itemId", "0"), a.get("name", "")
+        if iid == "0" or iid not in items_raw:
+            continue
+        d = parse_pob_item_full(items_raw[iid])
+        d["slot"] = slot
+        ws = slot_weapon_set(slot)
+        if ws:
+            d["weapon_set"] = ws
+        if a.get("active") == "false":
+            d["inactive"] = True
+        out.append(d)
+    order = {s: i for i, s in enumerate(["Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "Weapon 1 Set 3",
+                                         "Weapon 2 Set 3", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet",
+                                         "Ring 1", "Ring 2", "Ring 3", "Belt"])}
+    out.sort(key=lambda d: (order.get(d["slot"], 50), d["slot"]))
+    return out, {k: v for k, v in items_raw.items()}
+
+
+def _sheet_skills(xml: str, main_group: int) -> List[Dict[str, Any]]:
+    sk = re.search(r'<Skills [^>]*activeSkillSet="(\d+)"', xml)
+    sset = re.search(rf'<SkillSet [^>]*id="{sk.group(1)}"[^>]*>(.*?)</SkillSet>', xml, re.S) if sk else None
+    out = []
+    for idx, m in enumerate(re.finditer(r"<Skill ([^>]*)>(.*?)</Skill>", sset.group(1) if sset else xml, re.S), 1):
+        a = _attrs(m.group(1))
+        gems, supports = [], []
+        for g in re.finditer(r"<Gem ([^>]*)/?>", m.group(2)):
+            ga = _attrs(g.group(1))
+            name = ga.get("nameSpec") or ""
+            if not name:
+                continue
+            gid = ga.get("gemId", "") + " " + ga.get("skillId", "") + " " + ga.get("variantId", "")
+            gem = {"name": name, "level": int(float(ga.get("level") or 0) or 0),
+                   "quality": int(float(ga.get("quality") or 0) or 0)}
+            if ga.get("enabled", "true") == "false":
+                gem["enabled"] = False
+            if ga.get("corrupted") == "true":
+                gem["corrupted"] = True
+            (supports if re.search(r"SupportGem|Support\b|Support[A-Z]|Support$", gid) else gems).append(gem)
+        sets = [n for n in (1, 2, 3) if a.get(f"set{n}", "true") != "false"]
+        e = {"index": idx, "enabled": a.get("enabled", "true") != "false", "sets": sets,
+             "main": idx == main_group, "active": gems, "supports": supports}
+        for k in ("label", "slot", "source"):
+            if a.get(k):
+                e[k] = a[k]
+        if a.get("includeInFullDPS") == "true":
+            e["full_dps"] = True
+        if not gems and not supports and not e.get("label"):
+            continue
+        out.append(e)
+    return out
+
+
+def _sheet_passives(xml: str, p: Profile, items_raw: Dict[str, str]) -> Dict[str, Any]:
+    tm = re.search(r'<Tree [^>]*activeSpec="(\d+)"', xml)
+    specs = re.findall(r"<Spec ([^>]*)>(.*?)</Spec>", xml, re.S)
+    if not specs:
+        return {}
+    k = int(tm.group(1)) - 1 if tm and 0 < int(tm.group(1)) <= len(specs) else 0
+    attrs_s, body = specs[k]
+    a = _attrs(attrs_s)
+    nodes_db = tree_nodes()
+    alloc = [int(x) for x in a.get("nodes", "").split(",") if x.strip().isdigit()]
+    set_nodes = {int(n): [int(x) for x in ids.split(",") if x.strip().isdigit()]
+                 for n, ids in re.findall(r'<WeaponSet(\d) nodes="([^"]*)"', body)}
+    in_set = {nid: n for n, ids in set_nodes.items() for nid in ids}
+
+    def nm(nid):
+        n = nodes_db.get(str(nid))
+        return n[0] if n else f"node {nid}"
+    asc, keys, notables, sockets, small, attr_nodes, unknown = [], [], [], [], 0, 0, 0
+    for nid in alloc:
+        n = nodes_db.get(str(nid))
+        if not n:
+            unknown += 1
+            continue
+        name, kind, ascname, stats = n
+        tag = f" [weapon set {in_set[nid]}]" if nid in in_set else ""
+        if kind in ("A", "a"):
+            asc.append({"name": name, "notable": kind == "A", "stats": stats, "set": in_set.get(nid)})
+        elif kind == "K":
+            keys.append({"name": name, "stats": stats})
+        elif kind == "N":
+            notables.append({"name": name + tag, "stats": stats})
+        elif kind == "S":
+            sockets.append(nid)
+        elif kind == "T":
+            attr_nodes += 1
+        elif kind == "s":
+            small += 1
+    jewels = []
+    for m in re.finditer(r'<Socket ([^>]*)/?>', body):
+        sa = _attrs(m.group(1))
+        nid, iid = sa.get("nodeId"), sa.get("itemId", "0")
+        if iid != "0" and iid in items_raw:
+            d = parse_pob_item_full(items_raw[iid])
+            d["socket"] = f"{nm(nid)} ({nid})" + ("" if nid and int(nid) in alloc else " — socket not allocated")
+            jewels.append(d)
+    attr_choice = {}
+    am = re.search(r"<AttributeOverride ([^>]*)/?>", body)
+    if am:
+        for key, label in (("strNodes", "str"), ("dexNodes", "dex"), ("intNodes", "int")):
+            ids = [x for x in _attrs(am.group(1)).get(key, "").split(",") if x.strip()]
+            if ids:
+                attr_choice[label] = len(ids)
+    sets = {}
+    for n, ids in sorted(set_nodes.items()):
+        stats, lines = set_passive_stats(p, n) if p.set_nodes else ({}, [])
+        sets[n] = {"nodes": [nm(x) for x in ids], "stat_lines": _merge_stat_lines(lines)}
+    out = {"tree_version": a.get("treeVersion"), "allocated": len(alloc), "ascendancy": asc,
+           "keystones": keys, "notables": notables, "weapon_set_nodes": sets,
+           "jewel_sockets": [{"id": s, "name": nm(s), "set": in_set.get(s)} for s in sockets], "jewels": jewels,
+           "small_passives": small, "attribute_nodes": attr_nodes, "attribute_choices": attr_choice}
+    if unknown:
+        out["unknown_nodes"] = unknown
+    if a.get("masteryEffects"):
+        out["mastery_effects"] = a["masteryEffects"]
+    return out
+
+
+def _merge_stat_lines(lines: List[str]) -> List[str]:
+    """Add up identical stat lines that differ only in the number ('+5 to Str' x3 -> '+15 to Str')."""
+    tot: Dict[str, float] = {}
+    order: List[str] = []
+    other: List[str] = []
+    for l in lines:
+        m = re.match(r"^([+-]?)(\d+(?:\.\d+)?)(.*)$", l)
+        if not m:
+            other.append(l)
+            continue
+        key = m.group(1) + "#" + m.group(3)
+        if key not in tot:
+            order.append(key)
+            tot[key] = 0.0
+        tot[key] += float(m.group(2))
+    out = []
+    for key in order:
+        v = tot[key]
+        out.append(key.replace("#", f"{v:g}", 1))
+    return out + list(dict.fromkeys(other))
+
+
+def _sheet_stats(xml: str) -> Dict[str, Any]:
+    def grab(tag):
+        d: Dict[str, Any] = {}
+        for k, v in re.findall(rf'<{tag} stat="([^"]+)" value="([^"]*)"', xml):
+            try:
+                f = float(v)
+                d[html.unescape(k)] = int(f) if f.is_integer() else round(f, 2)
+            except ValueError:
+                d[html.unescape(k)] = v
+        return d
+    out: Dict[str, Any] = {"player": grab("PlayerStat")}
+    mn = grab("MinionStat")
+    if mn:
+        out["minion"] = mn
+    full = [_attrs(m.group(1)) for m in re.finditer(r"<FullDPSSkill ([^>]*)/?>", xml)]
+    if full:
+        out["full_dps_skills"] = full
+    bm = re.search(r"<Buffs ([^>]*)/?>", xml)
+    if bm:
+        out["buffs"] = {k: v for k, v in _attrs(bm.group(1)).items() if v}
+    return out
+
+
+def _sheet_config(xml: str) -> Dict[str, Any]:
+    cm = re.search(r'<Config [^>]*activeConfigSet="(\d+)"[^>]*>(.*?)</Config>', xml, re.S)
+    if not cm:
+        cm2 = re.search(r"<Config[^>]*>(.*?)</Config>", xml, re.S)
+        body = cm2.group(1) if cm2 else ""
+    else:
+        cs = re.search(rf'<ConfigSet [^>]*id="{cm.group(1)}"[^>]*>(.*?)</ConfigSet>', cm.group(2), re.S)
+        body = cs.group(1) if cs else cm.group(2)
+    inputs, quests, placeholders = {}, {}, {}
+    for m in re.finditer(r"<Input ([^>]*)/?>", body):
+        a = _attrs(m.group(1))
+        name = a.pop("name", "")
+        val: Any = a.get("number") or a.get("string") or a.get("boolean")
+        if "number" in a:
+            try:
+                val = float(a["number"])
+                val = int(val) if val.is_integer() else val
+            except ValueError:
+                pass
+        if name.startswith("quest"):
+            if val not in ("false", None):
+                quests[re.sub(r"\s+", " ", name[5:]).strip()] = re.sub(r"\s*\n\s*", " / ", str(val)).strip()
+            continue
+        inputs[name] = val
+    for m in re.finditer(r"<Placeholder ([^>]*)/?>", body):
+        a = _attrs(m.group(1))
+        placeholders[a.get("name", "")] = a.get("number") or a.get("string")
+    out: Dict[str, Any] = {"set": inputs, "quest_rewards": quests, "defaults_shown": placeholders}
+    cust = [c.strip() for c in re.findall(r"<CustomModifierBlock[^>]*>(.*?)</CustomModifierBlock>", body, re.S)
+            if c.strip()]
+    if cust:
+        out["custom_mods"] = cust
+    return out
+
+
+def character_sheet(src: Any, section: str = "all") -> Dict[str, Any]:
+    """The whole character from a PoB export (XML/code/path or a Profile): summary, items in every slot
+    (both weapon sets, flasks, charms, jewels, runes), skills per weapon set, passives (ascendancy,
+    keystones, notables, weapon-set passives, jewel sockets), every exported stat and the config."""
+    p = src if isinstance(src, Profile) else Profile(load_pob_xml(src))
+    xml = p.xml
+    section = (section or "all").lower()
+    if section not in SHEET_SECTIONS + ("all", "summary"):
+        raise ValueError(f"unknown section {section!r}; use one of {', '.join(SHEET_SECTIONS)} or all")
+    items, items_raw = _sheet_items(xml)
+    skills = _sheet_skills(xml, p.main_group)
+    stats = p.stats
+    main = next((g for g in skills if g["main"]), None)
+    sets = {}
+    for ws in p.weapon_sets():
+        weps = [f"{d['slot']}: {d['name'] or d['base']}" + (f" ({d['base']})" if d["name"] and d["base"]
+                                                              and d["name"] != d["base"] else "")
+                for d in items if d.get("weapon_set") == ws]
+        sets[ws] = {"weapons": weps, "skills": p.set_skills(ws)}
+    summary = {
+        "class": p.cls, "ascendancy": p.ascendancy, "level": p.level,
+        "main_skill": (main["active"][0]["name"] if main and main["active"] else None),
+        "stats_computed_with_weapon_set": p.computed_weapon_set, "active_weapon_set": p.active_weapon_set,
+        "weapon_sets": sets,
+        "key_stats": {k: stats[k] for k in ("CombinedDPS", "TotalDPS", "TotalDotDPS", "IgniteDPS", "TotalEHP", "Life",
+                                            "EnergyShield", "Mana", "Spirit", "SpiritUnreserved", "Armour", "Evasion",
+                                            "FireResist", "ColdResist", "LightningResist", "ChaosResist",
+                                            "PhysicalMaximumHitTaken", "Str", "ReqStr", "Dex", "ReqDex", "Int",
+                                            "ReqInt", "EffectiveMovementSpeedMod") if k in stats},
+    }
+    out: Dict[str, Any] = {"summary": summary}
+    if section in ("all", "items"):
+        out["items"] = items
+    if section in ("all", "skills"):
+        out["skills"] = skills
+    if section in ("all", "passives", "items"):
+        pas = _sheet_passives(xml, p, items_raw)
+        if section in ("all", "passives"):
+            out["passives"] = pas
+        if section == "items" and pas.get("jewels"):
+            out["jewels"] = pas["jewels"]
+    if section in ("all", "stats"):
+        out["stats"] = _sheet_stats(xml)
+    if section in ("all", "config"):
+        out["config"] = _sheet_config(xml)
+    return out
+
+
+def _fmt_num(v: Any) -> str:
+    if isinstance(v, float):
+        return f"{v:,.1f}" if abs(v) < 1000 else f"{v:,.0f}"
+    if isinstance(v, int):
+        return f"{v:,}"
+    return str(v)
+
+
+def _item_line(d: Dict[str, Any], full: bool) -> str:
+    title = d.get("name") or d.get("base") or "?"
+    if d.get("base") and d["base"] != title:
+        title += f" ({d['base']})"
+    meta = [d.get("rarity", "")]
+    for k, lab in (("ilvl", "ilvl"), ("quality", "q")):
+        if d.get(k) is not None:
+            meta.append(f"{lab} {d[k]}")
+    if d.get("sockets"):
+        meta.append(f"sockets {d['sockets']}")
+    if d.get("req"):
+        meta.append("req " + " ".join(f"{k} {v}" for k, v in d["req"].items()))
+    if d.get("weapon_base"):
+        wb = d["weapon_base"]
+        meta.append(f"base {wb['phys']} phys, {wb['aps']} APS, {wb['crit']}% crit")
+    if d.get("corrupted"):
+        meta.append("corrupted")
+    meta += d.get("flags", [])
+    head = f"{title} [{', '.join(x for x in meta if x)}]"
+    parts = []
+    if d.get("runes"):
+        parts.append("runes: " + ", ".join(d["runes"]))
+    for g in _SHEET_MOD_GROUPS:
+        mods = d.get("mods", {}).get(g)
+        if mods:
+            parts.append(f"{g}: " + "; ".join(mods))
+    sep = "\n    " if full else " | "
+    return head + (sep + sep.join(parts) if parts else "")
+
+
+def character_sheet_text(sheet: Dict[str, Any], section: str = "all") -> str:
+    """Compact text of character_sheet(): a summary first, then the requested sections."""
+    s = sheet.get("summary", {})
+    ks = s.get("key_stats", {})
+    out = [f"SUMMARY: {s.get('class')} / {s.get('ascendancy')} L{s.get('level')}; main skill {s.get('main_skill')}; "
+           f"PoB stats computed with weapon set {s.get('stats_computed_with_weapon_set')}"]
+    for ws, d in (s.get("weapon_sets") or {}).items():
+        out.append(f"  weapon set {ws}: {'; '.join(d['weapons']) or 'empty'} — skills: {', '.join(d['skills']) or 'none'}")
+    if ks:
+        out.append("  " + ", ".join(f"{k} {_fmt_num(v)}" for k, v in ks.items()))
+    if "items" in sheet:
+        out.append("\nITEMS (every slot; mods as rolled):")
+        for d in sheet["items"]:
+            tag = f" (weapon set {d['weapon_set']})" if d.get("weapon_set") else ""
+            out.append(f"- {d['slot']}{tag}: " + _item_line(d, True))
+    jewels = sheet.get("jewels") or (sheet.get("passives") or {}).get("jewels")
+    if jewels and ("items" in sheet or "passives" in sheet):
+        out.append("\nJEWELS:")
+        for d in jewels:
+            out.append(f"- {d.get('socket')}: " + _item_line(d, True))
+    if "skills" in sheet:
+        out.append("\nSKILLS (sets = weapon sets the group is used with; * = PoB main skill):")
+        for g in sheet["skills"]:
+            act = ", ".join(f"{x['name']} L{x['level']}" + (f" Q{x['quality']}" if x.get("quality") else "")
+                            + (" (off)" if x.get("enabled") is False else "") for x in g["active"]) or g.get("label", "")
+            sup = ", ".join(f"{x['name']}" + (f" L{x['level']}" if x.get("level", 1) > 1 else "")
+                            + (" (off)" if x.get("enabled") is False else "") for x in g["supports"])
+            flags = []
+            if not g["enabled"]:
+                flags.append("DISABLED")
+            if g.get("slot"):
+                flags.append(f"from {g['slot']}")
+            if g.get("source") and not g.get("slot"):
+                flags.append(f"from {g['source']}")
+            if g.get("full_dps"):
+                flags.append("in Full DPS")
+            out.append(f"{'*' if g['main'] else '-'} [{g['index']}] {act}" + (f" + {sup}" if sup else "")
+                       + f" | sets {','.join(map(str, g['sets'])) or 'none'}" + (f" | {'; '.join(flags)}" if flags else ""))
+    if "passives" in sheet and sheet["passives"]:
+        pa = sheet["passives"]
+        out.append(f"\nPASSIVES ({pa.get('allocated')} allocated, tree {pa.get('tree_version')}):")
+        if pa.get("ascendancy"):
+            out.append("  ascendancy: " + "; ".join(f"{x['name']}" + (f" ({' / '.join(x['stats'])})" if x["stats"] else "")
+                                                     for x in pa["ascendancy"]))
+        if pa.get("keystones"):
+            out.append("  keystones: " + "; ".join(f"{x['name']} ({' / '.join(x['stats'])})" for x in pa["keystones"]))
+        if pa.get("notables"):
+            out.append("  notables: " + "; ".join(f"{x['name']} ({' / '.join(x['stats'])})" for x in pa["notables"]))
+        for ws, d in (pa.get("weapon_set_nodes") or {}).items():
+            out.append(f"  weapon set {ws} only ({len(d['nodes'])} nodes): {', '.join(d['nodes'])}")
+            if d.get("stat_lines"):
+                out.append(f"    totals: {'; '.join(d['stat_lines'])}")
+        if pa.get("jewel_sockets"):
+            out.append("  jewel sockets allocated: " + ", ".join(f"{x['name']} {x['id']}" for x in pa["jewel_sockets"]))
+        extra = [f"{pa.get('small_passives', 0)} small passives", f"{pa.get('attribute_nodes', 0)} attribute nodes"]
+        if pa.get("attribute_choices"):
+            extra.append("attribute picks " + ", ".join(f"{k} x{v}" for k, v in pa["attribute_choices"].items()))
+        if pa.get("unknown_nodes"):
+            extra.append(f"{pa['unknown_nodes']} nodes not in the 1.0 tree data")
+        out.append("  " + "; ".join(extra))
+    if "stats" in sheet:
+        st = sheet["stats"]
+        out.append(f"\nSTATS (all {len(st.get('player', {}))} PoB PlayerStat values, for the main skill):")
+        out.append("  " + ", ".join(f"{k}={_fmt_num(v)}" for k, v in st.get("player", {}).items()))
+        if st.get("minion"):
+            out.append("  minion: " + ", ".join(f"{k}={_fmt_num(v)}" for k, v in st["minion"].items()))
+        if st.get("full_dps_skills"):
+            out.append("  full DPS skills: " + "; ".join(", ".join(f"{k}={v}" for k, v in x.items())
+                                                         for x in st["full_dps_skills"]))
+        if st.get("buffs"):
+            out.append("  " + "; ".join(f"{k}: {v}" for k, v in st["buffs"].items()))
+    if "config" in sheet:
+        c = sheet["config"]
+        out.append("\nCONFIG (options set in PoB):")
+        out.append("  " + (", ".join(f"{k}={v}" for k, v in c.get("set", {}).items()) or "none"))
+        if c.get("quest_rewards"):
+            out.append("  quest rewards: " + "; ".join(f"{v}" for v in c["quest_rewards"].values()))
+        if c.get("defaults_shown"):
+            out.append("  PoB defaults (not set): " + ", ".join(f"{k}={v}" for k, v in c["defaults_shown"].items()))
+        if c.get("custom_mods"):
+            out.append("  custom modifiers: " + " / ".join(c["custom_mods"]))
+    return "\n".join(out)
+
+
+def character_sheet_compact(sheet: Dict[str, Any], max_mods: int = 6) -> str:
+    """A few lines for a system prompt: gear one line per slot with key mods, skills per weapon set,
+    key stats. Full detail stays in character_sheet_text()."""
+    s = sheet.get("summary", {})
+    out = [f"{s.get('class')} / {s.get('ascendancy')} L{s.get('level')}, main skill (PoB): {s.get('main_skill')}, "
+           f"PoB stats are for weapon set {s.get('stats_computed_with_weapon_set')}"]
+    for ws, d in (s.get("weapon_sets") or {}).items():
+        out.append(f"Weapon set {ws}: {'; '.join(d['weapons']) or 'empty'} | skills: {', '.join(d['skills']) or 'none'}")
+    for d in sheet.get("items", []):
+        mods = []
+        for g in ("explicit", "implicit", "rune", "enchant", "corrupted"):
+            mods += d.get("mods", {}).get(g, [])
+        title = d.get("name") or d.get("base")
+        if d.get("base") and d["base"] != title:
+            title += f" ({d['base']})"
+        txt = "; ".join(mods[:max_mods]) + (f"; +{len(mods) - max_mods} more" if len(mods) > max_mods else "")
+        out.append(f"- {d['slot']}: {title}: {txt}")
+    ks = s.get("key_stats", {})
+    if ks:
+        out.append("Key stats: " + ", ".join(f"{k} {_fmt_num(v)}" for k, v in ks.items()))
+    return "\n".join(out)
 
 
 def main(argv=None):
