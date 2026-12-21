@@ -201,6 +201,16 @@ class KeepCapsWithGroupsTests(unittest.TestCase):
         c.close()
 
 
+class TargetSlotScoringTests(unittest.TestCase):
+    def test_rings_are_scored_against_the_slot_picked_in_fill_from_build(self):
+        c = ctx(TradeSite(listings()))
+        for target in ("Ring 1", "Ring 2"):
+            r = c.trade.run_search({"slot": "ring", "target_slot": target, "stats": []}, use_cache=False)
+            self.assertEqual({x["scored_slot"] for x in r["rows"] if x["score"] is not None}, {target})
+            self.assertTrue(all(x["replaces"].startswith(target) for x in r["rows"] if x["replaces"]))
+        c.close()
+
+
 class ItemNamesTests(unittest.TestCase):
     def test_item_index(self):
         idx = item_index({"Amethyst Ring": "Ring", "Heavy Belt": "Belt", "Ultimate Life Flask": "Flask",
