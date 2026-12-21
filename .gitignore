@@ -26,3 +26,6 @@ ninja_cache.json
 .idea/
 .DS_Store
 Thumbs.db
+
+# Path of Building + LuaJIT fetched by scripts/fetch_pob.py (bundled by the Windows build)
+app/vendor/
