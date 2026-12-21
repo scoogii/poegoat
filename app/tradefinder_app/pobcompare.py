@@ -19,7 +19,7 @@ def _fmt(v: Optional[float]) -> str:
         return "?"
     if abs(v) >= 100:
         return f"{v:,.0f}"
-    return f"{v:,.2f}".rstrip("0").rstrip(".") if abs(v) < 10 else f"{v:,.1f}"
+    return f"{v:,.2f}".rstrip("0").rstrip(".") if abs(v) < 10 else f"{v:,.1f}".rstrip("0").rstrip(".")
 
 
 def fmt_row(r: Dict[str, Any]) -> str:

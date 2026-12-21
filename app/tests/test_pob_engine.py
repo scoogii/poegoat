@@ -221,6 +221,20 @@ class ServiceAndTools(unittest.TestCase):
         self.assertEqual(w2["base_type"], "Trarthan Cannon")
         self.assertIn("grenade_proj", [s["key"] for s in w2["request"]["stats"]])
 
+    def test_ui_api_methods(self):
+        from tradefinder_app.ui.api import Api
+        api = Api(self.ctx)
+        r = api.call("character_sheet", {"section": "skills"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(set(r["data"]["sheet"]), {"summary", "skills"})
+        st = api.call("pob_status")
+        self.assertTrue(st["ok"])
+        self.assertNotIn("pob_dir", st["data"])
+        diag = api.call("diagnostics")["data"]
+        self.assertIn('"pob_engine"', diag)
+        self.assertFalse(api.call("pob_listing_dps", {"listing_id": "nope"})["data"].get("pob"))
+        self.assertIn("pob_listing_dps", self.ctx.storage.get_settings())
+
     def test_listing_scored_against_the_swap_weapon(self):
         prof = self.ctx.trade.profile()
         listing = {"id": "x1", "listing": {"price": {"amount": 5, "currency": "divine"}},
