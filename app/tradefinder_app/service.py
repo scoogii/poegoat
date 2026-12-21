@@ -69,7 +69,9 @@ class Row:
     open_link: str
     explain: str = ""
     filter_mismatch: List[str] = field(default_factory=list)
-    replaces: Optional[str] = None      # "Ring 2: Cataclysm Grasp (Lazuli Ring)" (the item it was scored against)   # required "and" minimums it clearly misses
+    replaces: Optional[str] = None      # "Ring 2: Cataclysm Grasp (Lazuli Ring)" (the item it was scored against)
+    deltas: List[str] = field(default_factory=list)      # "+27 chaos res", "-5 life" (vs the replaced item)
+    caps: str = ""                      # "ok" = keeps res capped, "fail" = breaks a cap/requirement, "" = unknown   # required "and" minimums it clearly misses
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -166,7 +168,16 @@ def make_row(result: Dict[str, Any], score: ScoreResult, price_ex: Optional[floa
         seller=mod_text((listing.get("account") or {}).get("name")), indexed=str(listing.get("indexed") or ""),
         mods=mods, score=score.score, verdict=score.verdict, summary=score.summary, reasons=score.reasons,
         fails=score.fails, scored_slot=score.slot, open_link=link, explain=score.explain,
-        replaces=score.replaces)
+        replaces=score.replaces, deltas=_deltas(score.summary) if not score.fails else [],
+        caps="fail" if score.fails else ("ok" if "keeps res capped" in (score.summary or "") else ""))
+
+
+_DELTA_RX = re.compile(r"^[+\-−]\d")
+
+
+def _deltas(summary: str) -> List[str]:
+    """'+27 chaos res, keeps res capped, -5 life' -> ['+27 chaos res', '-5 life']."""
+    return [t.strip() for t in (summary or "").split(",") if _DELTA_RX.match(t.strip())][:6]
 
 
 def unreadable_row(result: Any, err: Exception, link: str) -> Row:
@@ -651,6 +662,7 @@ class TradeFinderService:
         rows = rank_rows(rows)
         total = sess.search.total if sess.search else 0
         return {"caps_added": sess.caps_added, "cap_fix": self._cap_fix(rows, req),
+                "zero_hints": restrictive_filters(req) if sess.search is not None and not total else [],
                 "rows": [r.to_dict() for r in rows], "total": total, "shown": len(rows), "link": sess.link,
                 "cached": sess.requests == 0 and sess.search is not None, "requests": sess.requests,
                 "fetched": len(results), "available": sess.available, "cap": sess.cap,

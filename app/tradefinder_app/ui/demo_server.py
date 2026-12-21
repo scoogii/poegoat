@@ -102,9 +102,15 @@ class DemoTransport:
     `latency` (s) makes requests take a while (screenshots of a running search); cancel tokens
     interrupt it like an aborted webview fetch. `first_search_429` answers the first search 429 once."""
 
-    def __init__(self, first_search_429: bool = False, parse_lines=None, latency: float = 0.25):
+    EXTRA_NAMES = ["Grim Spiral", "Ember Coil", "Doom Knot", "Viper Band", "Storm Whorl", "Rune Loop",
+                   "Hollow Coil", "Dread Turn", "Woe Band", "Cinder Loop"]
+
+    def __init__(self, first_search_429: bool = False, parse_lines=None, latency: float = 0.25,
+                 extra_listings: bool = False):
         self.listings = json.loads((DEMO / "listings.json").read_text(encoding="utf-8"))["result"]
         self.by_id = {l["id"]: l for l in self.listings}
+        if extra_listings:
+            self.add_extra_listings()
         self.account = json.loads((DEMO / "account.json").read_text(encoding="utf-8"))
         self._429 = first_search_429
         self.parse_lines = parse_lines           # scorer's mod parser, to apply stat filters like the site
@@ -143,6 +149,15 @@ class DemoTransport:
         if path.startswith("/character-window/get-items"):
             return HttpResponse(200, {}, json.dumps(self.account["items"]))
         return HttpResponse(404, {}, "{}")
+
+    def add_extra_listings(self):
+        """Screenshots: a second page of (renamed, pricier) listings so "Load more" and its cancel show."""
+        for l, name in zip(list(self.listings), self.EXTRA_NAMES):
+            c = json.loads(json.dumps(l))
+            c["id"], c["item"]["name"] = c["id"] + "b", name
+            c["listing"]["price"]["amount"] = round(c["listing"]["price"]["amount"] * 1.4, 1)
+            self.listings.append(c)
+            self.by_id[c["id"]] = c
 
     def _matches_stats(self, listing, body):
         if self.parse_lines is None or not body:

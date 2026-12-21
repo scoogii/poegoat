@@ -151,6 +151,17 @@ Ids **verified** in EE2 `stats.ndjson` (commit a025aeb, 17 Dec 2026):
 
 Other pseudo ids available: `pseudo_total_energy_shield`, `pseudo_total_all_attributes`, `pseudo_count_elemental_resistances`, `pseudo_number_of_empty_prefix_mods` / `_suffix_mods`, `pseudo_increased_movement_speed`.
 
+⚠️ **Some mods have a different id per item class** ✅ (EE2 `stats.ndjson` "resolve" entries, commit a025aeb; re-checked 2026-12-21 after real searches returned 0):
+
+| Mod | Weapons / armour pieces / body armour | Everything else |
+|---|---|---|
+| Adds # to # Fire Damage | weapons roll the **local** `explicit.stat_709508406` | `…Fire damage to Attacks` = `explicit.stat_1573130764` (rings, gloves, quivers) |
+| +# to Spirit | body armour: **local** `explicit.stat_2704225257` | `explicit.stat_3981240776` |
+| +# to Armour | armour pieces: **local** `explicit.stat_3484657501` | `explicit.stat_809229260` (belts, …) |
+| +# to Level of all Projectile Skills | `explicit.stat_1202301673` on every class | same |
+
+`trade/stats.py` (`StatDef.by_category`, `resolve_stat`) picks the right one; `tests/test_query.py` checks it per slot.
+
 ⚠️ **Pseudo caveat.** PoB2 deliberately disables pseudo stats in its generator: "pseudo stats are disabled for PoE2 due to the trade site counting augment mods in them" (`TradeQueryGenerator.lua`). For rings this rarely matters. For socketable gear (weapons, armour), a res total may include rune or soul-core mods that the buyer could swap out. Either use explicit ids, or show the source of each mod when scoring.
 
 ---
@@ -571,6 +582,7 @@ Wrap it with a persistent LuaJIT subprocess (JSON over stdin and stdout) to avoi
   - No `POESESSID` pasting.
   - No buy automation.
   - The rate limiter is driven by the headers, with a cache TTL of at least 60 s per identical query.
+    *(v0.4.1: one request queue for the whole app, per-policy windows kept at ≤80%, 5-minute cache, 10 listings per page; see `trade/ratelimit.py` and `trade/scheduler.py`.)*
 
 ### 9.5 Phased roadmap
 

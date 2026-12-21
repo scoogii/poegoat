@@ -36,14 +36,37 @@ def main():
         page.goto(url + "#character"); page.wait_for_selector(".hero"); time.sleep(0.4); shot("01-character")
         page.evaluate("document.querySelector('#content').scrollTo(0, 99999)"); time.sleep(0.3); shot("01b-character-needs-refs")
 
-        page.goto(url + "#trade"); page.wait_for_selector("#stat-list .stat-row")
-        page.fill("#req-text", "ring 80 life, chaos 10 under 50 ex"); page.click("#btn-parse"); time.sleep(0.3)
+        # Trade Finder: start from the build (slot chip -> prefilled stat chips with a why each)
+        tr = ctx.trade.transport
+        tr.add_extra_listings()
+        page.goto(url + "#trade"); page.wait_for_selector("#slot-chips .slot-chip")
+        page.click('[data-chip="ring2"]'); time.sleep(0.2)
+        page.fill("#f-price", "60"); page.dispatch_event("#f-price", "input"); time.sleep(0.3)
+        page.evaluate("document.querySelector('#content').scrollTo(0,0)"); shot("02-trade-form")
+
+        # Running: the search window is full (4 of 4 allowed per 10 s), so the search waits with a countdown
+        for _ in range(4):
+            ctx.trade.scheduler.request("search", "POST", "/api/trade2/search/poe2/x", {"query": {"stats": [], "filters": {}}})
+        tr.latency = 2.5
         page.click("#btn-search")
-        page.wait_for_selector(".toast.warn", timeout=15000); time.sleep(0.6)
-        page.evaluate("document.querySelector('#content').scrollTo(0,0)"); shot("02-trade-rate-limited")
-        page.wait_for_selector(".result", timeout=30000); time.sleep(0.5)
-        page.click(".result:nth-child(2) .result-main .item-name"); time.sleep(0.4)
-        page.evaluate("document.querySelectorAll('.toast').forEach(t=>t.remove()); document.querySelector('#content').scrollTo(0,0)"); time.sleep(0.2); shot("03-trade-results-expanded")
+        page.wait_for_selector("#search-countdown:not([hidden])", timeout=20000); time.sleep(1.1)
+        page.evaluate("document.querySelectorAll('.toast').forEach(t=>t.remove()); document.querySelector('#content').scrollTo(0,0)")
+        time.sleep(0.2); shot("02b-trade-running")
+        tr.latency = 0.25
+        page.wait_for_selector(".result", timeout=60000); time.sleep(0.6)
+        page.click(".result:nth-child(1) .result-main .item-name"); time.sleep(0.4)
+        page.evaluate("document.querySelectorAll('.toast').forEach(t=>t.remove()); document.querySelector('#content').scrollTo(0,0)"); time.sleep(0.2)
+        shot("03-trade-results-expanded")
+
+        # Cancelled: Esc during "Load more" keeps the listings already scored (a broader ring search: 20 listings)
+        page.evaluate("""() => { $('#f-keepcaps').checked = false; applyRequest({slot: 'ring', stats: [{key: 'life', min: 40}]}); startSearch(); }""")
+        page.wait_for_selector("#btn-more", timeout=30000); time.sleep(0.4)
+        tr.latency = 6
+        page.click("#btn-more"); page.wait_for_selector("#search-status:not([hidden])"); time.sleep(0.8)
+        page.keyboard.press("Escape"); page.wait_for_selector(".banner.b-cancel", timeout=5000); time.sleep(0.4)
+        tr.latency = 0.25
+        page.evaluate("document.querySelectorAll('.toast').forEach(t=>t.remove()); document.querySelector('#content').scrollTo(0,0)"); time.sleep(0.2)
+        shot("03b-trade-cancelled")
 
         page.goto(url + "#prices"); page.wait_for_selector(".hist"); time.sleep(0.3)
         page.fill("#pc-text", "Item Class: Belts\nRarity: Unique\nHeadhunter\nHeavy Belt"); page.click("#btn-pc-check"); time.sleep(0.6)
@@ -54,12 +77,12 @@ def main():
         shot("05b-settings-claude-build")
 
         # What-if plan tray: a listing from the search above + an amulet without Dex (one violation)
-        page.goto(url + "#trade"); page.wait_for_selector("#stat-list .stat-row")
+        page.goto(url + "#trade"); page.wait_for_selector("#slot-chips .slot-chip")
         page.evaluate("""async () => { await backend.call('plan_clear');
             await backend.call('plan_add', {change: {slot: 'Amulet', label: 'Amulet → Plain Charm (Jade Amulet)',
               item: 'Item Class: Amulets\\nRarity: Rare\\nPlain Charm\\nJade Amulet\\n--------\\n+150 to maximum Life\\n+23% to Fire Resistance\\n+20% to Chaos Resistance'}}); }""")
-        page.fill("#req-text", "ring 80 life, chaos 10 under 50 ex"); page.click("#btn-parse"); time.sleep(0.3)
-        page.click("#btn-search"); page.wait_for_selector(".result", timeout=30000); time.sleep(0.4)
+        page.fill("#req-text", "ring 80 life, chaos 10 under 50 ex"); page.press("#req-text", "Enter")
+        page.wait_for_selector(".result", timeout=30000); time.sleep(0.4)
         page.click(".result:nth-child(1) [data-act=plan]"); page.wait_for_selector(".plan-sheet"); time.sleep(0.5)
         page.evaluate("document.querySelectorAll('.toast').forEach(t=>t.remove()); document.querySelector('#content').scrollTo(0,0)")
         time.sleep(0.2); shot("08-plan-tray")
