@@ -1458,15 +1458,28 @@ def table(results: List[Result]) -> str:
 # needs
 # =============================================================================
 def slot_needs(p: Profile, slot: str, bench: Optional[Benchmark]) -> Tuple[List[str], Dict[str, Any]]:
+    lines, query, _prefill = slot_needs_detail(p, slot, bench)
+    return lines, query
+
+
+def slot_needs_detail(p: Profile, slot: str, bench: Optional[Benchmark]
+                      ) -> Tuple[List[str], Dict[str, Any], List[Dict[str, Any]]]:
+    """slot_needs plus a prefill list for search forms: one entry per stat filter,
+    {"stat", "min", "group": "and"|"count", "why"} where "why" is a one-line player-facing reason."""
     it = p.slots.get(slot)
+    prefill: List[Dict[str, Any]] = []
+    where = slot.lower()
+    plural = where in ("gloves", "boots")
+    gives, it_ = ("give", "they") if plural else ("gives", "it")
     cat = SLOT_TO_CATEGORY.get(slot)
     lines: List[str] = []
     and_filters: List[Dict[str, Any]] = []
     count_filters: List[Dict[str, Any]] = []
 
-    def f(key, mn):
+    def f(key, mn, why="", group="and"):
         sid, text = TRADE_STATS[key]
         entry = {"id": sid if sid else f"TODO:{text}", "text": text, "value": {"min": int(round(mn))}}
+        prefill.append({"stat": key, "min": int(round(mn)), "group": group, "why": why})
         return entry
 
     s = it.stats if it else {}
@@ -1477,7 +1490,10 @@ def slot_needs(p: Profile, slot: str, bench: Optional[Benchmark]) -> Tuple[List[
         need = v - max(0, over)
         if need > 0:
             lines.append(f"{ELE_NAME[ele]} res {need:.0f}+ to keep the cap (current item gives {v:.0f}, overcap {over:.0f})")
-            and_filters.append(f(f"{ele}_res", need))
+            and_filters.append(f(f"{ele}_res", need,
+                                 f"keeps {ELE_NAME[ele]} at {p.res_cap(ele):.0f}% when you swap out your current "
+                                 f"{where} ({it_} {gives} {v:.0f}; "
+                                 + (f"you're {over:.0f} over the cap)" if over > 0 else "you have no spare res)")))
     life_cur = s.get("life", 0)
     if slot in WEAPON_SLOTS:
         pass
@@ -1492,22 +1508,28 @@ def slot_needs(p: Profile, slot: str, bench: Optional[Benchmark]) -> Tuple[List[
             lines.append(f"life {max(life_cur, 1):.0f}+ (match current; ref median {bl:.0f})" if bl else
                          f"life {life_cur:.0f}+ (match current)")
         if tgt > 0:
-            and_filters.append(f("life", tgt * 0.95))
+            why = (f"similar builds run ~{bl:.0f} life here; yours has {life_cur:.0f}" if tgt == bl and bl > life_cur
+                   else f"don't lose life: your current {where} {gives} {life_cur:.0f}")
+            and_filters.append(f("life", tgt * 0.95, why))
     # chaos
     chaos_cur = p.s("ChaosResist")
     if slot not in WEAPON_SLOTS:
         if chaos_cur < CONFIG["chaos_soft_target"]:
             want = max(s.get("chaos_res", 0), 10)
             lines.append(f"chaos res {want:.0f}+ (you're at {chaos_cur:.0f}%; every slot that can roll it helps)")
-            count_filters.append(f("chaos_res", want))
+            count_filters.append(f("chaos_res", want, f"you're at {chaos_cur:.0f}% chaos res; every slot "
+                                                       f"that can roll it helps", "count"))
     # attributes
     for a, pk in (("str", "Str"), ("dex", "Dex"), ("int", "Int")):
         deficit = p.s("Req" + pk) - p.s(pk)
         if s.get(a, 0) > 0 and slot not in WEAPON_SLOTS:
             lines.append(f"{pk} {s[a]:.0f}+ (current item provides it; you're {max(0, deficit):.0f} short of gem reqs)")
-            and_filters.append(f(a, s[a]))
+            and_filters.append(f(a, s[a], f"your current {where} {gives} {s[a]:.0f} {pk}"
+                                 + (f"; you're {deficit:.0f} short of gem requirements" if deficit > 0 else
+                                    "; without it you may miss gem requirements")))
         elif deficit > 0 and slot not in WEAPON_SLOTS:
-            count_filters.append(f(a, max(10, deficit)))
+            count_filters.append(f(a, max(10, deficit), f"you're {deficit:.0f} {pk} short of gem requirements",
+                                   "count"))
     if any(p.s("Req" + pk) > p.s(pk) for pk in ("Str", "Dex", "Int")) and slot not in WEAPON_SLOTS:
         short = ", ".join(f"{pk} {p.s('Req' + pk) - p.s(pk):.0f}" for pk in ("Str", "Dex", "Int")
                           if p.s("Req" + pk) > p.s(pk))
@@ -1515,25 +1537,26 @@ def slot_needs(p: Profile, slot: str, bench: Optional[Benchmark]) -> Tuple[List[
     # spirit
     if s.get("spirit", 0) > 0:
         lines.append(f"spirit {s['spirit']:.0f}+ (reserved {p.spirit_reserved:.0f} vs available {p.spirit_available:.0f})")
-        and_filters.append(f("spirit", s["spirit"]))
+        and_filters.append(f("spirit", s["spirit"], f"your current {where} {gives} {s['spirit']:.0f} Spirit; you "
+                             f"reserve {p.spirit_reserved:.0f} of {p.spirit_available:.0f}"))
     # slot specifics
     if slot == "Boots":
         ms = s.get("move_speed", 0)
         if ms:
             lines.append(f"movement speed {ms:.0f}%+")
-            and_filters.append(f("move_speed", ms))
+            and_filters.append(f("move_speed", ms, f"keeps your {ms:.0f}% movement speed"))
     if slot in ("Amulet", "Weapon 1"):
         pl = s.get("proj_levels", 0)
         if pl:
             lines.append(f"+{pl:.0f} projectile skill levels (keep)")
-            and_filters.append(f("proj_levels", pl))
+            and_filters.append(f("proj_levels", pl, f"keeps +{pl:.0f} to your projectile skill levels"))
     if slot == "Weapon 1":
         if s.get("added_fire"):
             lines.append(f"added fire ≥ {s['added_fire']:.0f} avg, physical/ele-with-attacks %, ignite magnitude")
-            count_filters.append(f("ele_dmg_attacks", 60))
-            count_filters.append(f("ignite_mag", 20))
+            count_filters.append(f("ele_dmg_attacks", 60, "your build scales elemental attack damage", "count"))
+            count_filters.append(f("ignite_mag", 20, "your build ignites", "count"))
     if slot in ("Ring 1", "Ring 2", "Gloves"):
-        count_filters.append(f("added_fire_attacks", 1))
+        count_filters.append(f("added_fire_attacks", 1, "your attacks scale with added fire damage", "count"))
     if slot in ARMOUR_SLOTS:
         if it and (it.props.get("armour") or it.props.get("evasion")):
             dl = it.props.get("armour", 0) + it.props.get("evasion", 0)
@@ -1565,7 +1588,7 @@ def slot_needs(p: Profile, slot: str, bench: Optional[Benchmark]) -> Tuple[List[
     }
     if count_filters:
         query["query"]["stats"].append({"type": "count", "value": {"min": 1}, "filters": count_filters})
-    return lines, query
+    return lines, query, prefill
 
 
 def benchmark_section(p: Profile, bench: Benchmark) -> str:
