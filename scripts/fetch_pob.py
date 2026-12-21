@@ -104,7 +104,11 @@ def build_luajit(work: Path, dest: Path) -> Path:
     bindir.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
         # static: one luajit.exe with the static CRT, no lua51.dll / vcruntime dependency
-        run(["cmd", "/d", "/c", f'call "{vcvars()}" && cd /d "{lj / "src"}" && msvcbuild.bat static'])
+        # A .bat file avoids subprocess escaping the inner quotes (cmd can't parse \"...\").
+        script = work / "build_luajit.bat"
+        script.write_text(f'@echo off\r\ncall "{vcvars()}" || exit /b 1\r\n'
+                          f'cd /d "{lj / "src"}" || exit /b 1\r\ncall msvcbuild.bat static\r\n', encoding="ascii")
+        run(["cmd", "/d", "/c", str(script)])
         exe = lj / "src" / "luajit.exe"
     else:
         run(["make", "-j4", "BUILDMODE=static"], cwd=lj)
