@@ -12,7 +12,7 @@ Modules (docs/DESIGN.md §9):
 """
 # The ONE place the version lives. The installer (installer/poegoat.iss), the release workflow
 # and the updater all read it from here. Change it with: python scripts/bump_version.py patch
-__version__ = "0.4.2"
+__version__ = "0.4.4"
 
 # The ONE place the GitHub repository is named: the updater asks
 # https://api.github.com/repos/<GITHUB_REPO>/releases/latest for new versions.
