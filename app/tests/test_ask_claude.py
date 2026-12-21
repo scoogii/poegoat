@@ -55,12 +55,14 @@ class RequestShapeTests(unittest.TestCase):
         self.assertEqual(b["messages"], [{"role": "user", "content": "hi"}])
         self.assertEqual({t["name"] for t in b["tools"]},
                          {"get_build_summary", "get_slot_needs", "search_trade", "make_trade_link", "price_check",
-                          "simulate_plan"})
+                          "simulate_plan", "get_character_detail", "pob_compare_item"})
         for t in b["tools"]:
             self.assertEqual(t["input_schema"]["type"], "object")
         sysp = b["system"]
         for needle in ("PoeGoat", "2026-12-21", "Gemling Legionnaire", "Spirit", "simulate_plan", "MUST",
-                       "never do resistance", "Buying is", "Open on trade site"):
+                       "never do resistance", "Buying is", "Open on trade site", "pob_compare_item",
+                       "Never invent, estimate or extrapolate DPS", "get_character_detail", "Weapon 1 Swap",
+                       "Weapon set 2: Weapon 1 Swap: Redemption (Trarthan Cannon)", "Gloom Core"):
             self.assertIn(needle.lower(), sysp.lower(), needle)
         self.assertNotIn("tool_choice", b)
         self.assertEqual(texts(ctx.claude.poll()["messages"]), "Hello!")

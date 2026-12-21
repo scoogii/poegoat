@@ -31,7 +31,9 @@ def _has_text(content: List[Dict[str, Any]]) -> bool:
     return any(b.get("type") == "text" and (b.get("text") or "").strip() for b in content or [])
 TOOL_PROGRESS = {"search_trade": "Searching trade…", "simulate_plan": "Simulating plan…",
                  "price_check": "Checking poe.ninja…", "get_build_summary": "Reading your build…",
-                 "get_slot_needs": "Reading slot needs…", "make_trade_link": "Building a trade link…"}
+                 "get_slot_needs": "Reading slot needs…", "make_trade_link": "Building a trade link…",
+                 "get_character_detail": "Reading your character…",
+                 "pob_compare_item": "Calculating in Path of Building…"}
 
 SYSTEM_TEMPLATE = """You are "Ask Claude" inside PoeGoat, a Windows companion app for Path of Exile 2 (version 1.0). \
 You are a PoE2 build and trade assistant for this player's own character. Today is {today}. Trade league: {league}.
@@ -39,6 +41,17 @@ You are a PoE2 build and trade assistant for this player's own character. Today 
 How to work:
 - Use the tools for facts. Build numbers come from get_build_summary and get_slot_needs; listings and prices only \
 from search_trade and price_check. Never invent listings, prices or stats.
+- The character sheet below lists every equipped item (both weapon sets) with its key mods, the skills used with \
+each weapon set and key stats. For anything else (every mod, gem levels and supports, passives, ascendancy, jewels, \
+every PoB stat, config) call get_character_detail; don't guess.
+- Weapon sets: weapon set 2 is the PoB slot "Weapon 1 Swap" (offhand "Weapon 2 Swap"). A skill only uses the \
+weapons of the sets listed for it. Compare a weapon with the weapon in the SAME set (a cannon with the cannon in \
+that set, not with the crossbow in the other), and score/search it with that slot (search_trade target_slot).
+- DPS/EHP RULE: for any weapon, damage or EHP question call pob_compare_item (one call per candidate item; it runs \
+Path of Building's own engine on this character) and quote its numbers exactly, e.g. "Oil Grenade DPS 1,392 → 2,142 \
+(+53.8%)". Never invent, estimate or extrapolate DPS, EHP or max hit yourself. If it reports engine "approximate \
+scorer", say Path of Building couldn't calculate it and give no DPS/EHP numbers. When simulate_plan returns a "pob" \
+section, quote those numbers.
 - search_trade runs a real, rate-limited search through the user's signed-in PoeGoat window. You have at most \
 {max_searches} search_trade calls per question (enforced: after that it returns search_budget_used), so plan them: \
 the slots that matter most first, 2-4 stats each, never the same search twice. If a search returns 0 results, \
@@ -97,6 +110,12 @@ def profile_summary(trade: Any) -> str:
     if needs:
         lines.append("- Slot needs (scorer):\n" + "\n".join(needs))
     lines.append(f"- Reference builds compared: {sum(1 for r in ov.get('refs', []) if r.get('used'))}")
+    try:
+        sheet = trade.scorer.character_sheet_text(trade.profile(), compact=True)
+    except Exception as e:                     # the prompt must never fail over the sheet
+        sheet = f"(character sheet unavailable: {e.__class__.__name__})"
+    if sheet:
+        lines.append("\nCharacter sheet (from the PoB export; full detail: get_character_detail):\n" + sheet)
     return "\n".join(lines)
 
 

@@ -393,7 +393,7 @@ def _simulate_plan(self, profile: Any, changes: List[Dict[str, Any]]) -> Dict[st
 PICKER_SLOTS = [("helmet", "Helmet", "Helmet"), ("body", "Body", "Body Armour"), ("gloves", "Gloves", "Gloves"),
                 ("boots", "Boots", "Boots"), ("belt", "Belt", "Belt"), ("amulet", "Amulet", "Amulet"),
                 ("ring1", "Ring 1", "Ring 1"), ("ring2", "Ring 2", "Ring 2"), ("weapon", "Weapon", "Weapon 1"),
-                ("offhand", "Offhand", "Weapon 2")]
+                ("offhand", "Offhand", "Weapon 2"), ("weapon2", "Weapon set 2", "Weapon 1 Swap")]
 _FIXED_TRADE_SLOT = {"Helmet": "helmet", "Body Armour": "body", "Gloves": "gloves", "Boots": "boots", "Belt": "belt",
                      "Amulet": "amulet", "Ring 1": "ring", "Ring 2": "ring"}
 _CATEGORY_TRADE_SLOT = {"Crossbow": "crossbow", "Bow": "bow", "Quarterstaff": "warstaff", "Two Hand Mace": "twomace",
@@ -416,10 +416,20 @@ def _slot_picker(self, profile: Any, trade_stat_keys) -> List[Dict[str, Any]]:
     out = []
     for key, label, sslot in PICKER_SLOTS:
         it = p.slots.get(sslot)
+        if sslot == "Weapon 1 Swap" and it is None:
+            continue                                     # no weapon set 2 in this build
         chip: Dict[str, Any] = {"key": key, "label": label, "scorer_slot": sslot, "current": it.label if it else None,
                                 "badge": None, "disabled": None, "prefill": [], "trade_slot": _FIXED_TRADE_SLOT.get(sslot)}
         if sslot == "Weapon 1":
             chip["trade_slot"] = _CATEGORY_TRADE_SLOT.get(wcat or "", "crossbow")
+        elif sslot == "Weapon 1 Swap":
+            # weapon set 2: same trade categories, scored against the swap weapon (request target_slot)
+            chip["trade_slot"] = _CATEGORY_TRADE_SLOT.get(getattr(it, "category", None) or "", "crossbow")
+            chip["target_slot"] = sslot
+            kind = m.weapon_kind(it) if hasattr(m, "weapon_kind") else None
+            if kind == "Cannon":
+                chip["base_type"] = it.base         # e.g. Trarthan Cannon: the search should filter on it
+            chip["skills"] = p.set_skills(2) if hasattr(p, "set_skills") else []
         elif sslot == "Weapon 2":
             ocat = getattr(it, "category", None) if it else None
             if ocat:
@@ -443,7 +453,7 @@ def _slot_picker(self, profile: Any, trade_stat_keys) -> List[Dict[str, Any]]:
                 seen.add(k)
                 e = {"key": k, "min": x["min"], "optional": x["group"] != "and", "why": x["why"]}
                 (nice if e["optional"] else chip["prefill"]).append(e)
-            nice.sort(key=lambda e: (e["key"] != "chaos_res", -(e["min"] or 0)))
+            nice.sort(key=lambda e: (e["key"] != "chaos_res", e["key"] != "grenade_proj", -(e["min"] or 0)))
             chip["prefill"] += nice[:MAX_NICE]
             chip["lines"] = lines
         res_hold = [x for x in chip["prefill"] if x["key"].endswith("_res") and not x["optional"]
@@ -478,6 +488,22 @@ def _res_needs(self, profile: Any, slot: str) -> Dict[str, Dict[str, Any]]:
     return out
 
 
+def _character_sheet(self, profile: Any, section: str = "all") -> Optional[Dict[str, Any]]:
+    """scorer.character_sheet() of the loaded build (None without the scorer)."""
+    if self.mode != "internal" or not profile or not callable(getattr(self.mod, "character_sheet", None)):
+        return None
+    return self.mod.character_sheet(profile["p"], section)
+
+
+def _character_sheet_text(self, profile: Any, section: str = "all", compact: bool = False) -> Optional[str]:
+    sh = _character_sheet(self, profile, "all" if compact else section)
+    if sh is None:
+        return None
+    return self.mod.character_sheet_compact(sh) if compact else self.mod.character_sheet_text(sh, section)
+
+
+ScorerAdapter.character_sheet = _character_sheet
+ScorerAdapter.character_sheet_text = _character_sheet_text
 ScorerAdapter.res_needs = _res_needs
 ScorerAdapter.slot_picker = _slot_picker
 ScorerAdapter.simulate_plan = _simulate_plan
