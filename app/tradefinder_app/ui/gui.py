@@ -19,10 +19,10 @@ import time
 import webbrowser
 from typing import Any, Dict, Optional
 
-from .. import paths
+from .. import __version__, paths
 from ..context import build_context
 from ..trade.transport import WebviewFetchTransport
-from . import winstyle
+from . import webcache, winstyle
 from .api import Api
 from .signin import START_URL, SigninController
 # Named mutex held while PoeGoat runs. The installer (installer/poegoat.iss) waits for it to
@@ -44,7 +44,8 @@ class TooltipWindow:
         self.webview = webview_mod
         self.settings = settings
         self.win = webview_mod.create_window(
-            "PoeGoat price", str(paths.web_dir() / "tooltip.html"), frameless=True, on_top=True, focus=False,
+            "PoeGoat price", webcache.versioned(str(paths.web_dir() / "tooltip.html"), __version__),
+            frameless=True, on_top=True, focus=False,
             width=380, height=110, x=OFFSCREEN[0], y=OFFSCREEN[1], resizable=False, easy_drag=False,
             hidden=True, background_color="#14151a")
         self.win.events.shown += self._style
@@ -252,7 +253,12 @@ def run(debug: bool = False) -> None:
     ctx = build_context(WebviewFetchTransport(shell.get_signin_window))
     ctx.shell, shell.ctx = shell, ctx
     s = ctx.storage.get_settings()
-    main = webview.create_window("PoeGoat", str(paths.web_dir() / "index.html"), js_api=Api(ctx),
+    # After an update: drop WebView2's cached copies of the old UI (never cookies), and load every
+    # UI file with ?v=<version> so a cached old app.js can't be used again (ui/webcache.py).
+    webcache.clear_stale_ui_cache(paths.webview_profile_dir(), ctx.storage.get_settings, ctx.storage.set_settings,
+                                  __version__)
+    main = webview.create_window("PoeGoat", webcache.versioned(str(paths.web_dir() / "index.html"), __version__),
+                                 js_api=Api(ctx),
                                  width=1440, height=900, min_size=(1100, 700), background_color="#0d0e11")
     shell.main = main
     shell.tooltip = TooltipWindow(webview, ctx.storage.get_settings)

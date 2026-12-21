@@ -3,6 +3,11 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.4.1
+
+**Fixes**
+- After updating, PoeGoat could keep showing the previous version's screens (no Ask Claude, no Sign out). Updates now always load the new interface.
+
 ## v0.4.0
 
 **Fixes**

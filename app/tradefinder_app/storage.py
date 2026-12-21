@@ -81,6 +81,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "debug_logging": False,                # also save the last raw search/fetch (names redacted) to logs/
     # Ask Claude (the API key itself is NEVER stored here; see assistant/keystore.py)
     "claude_model": "claude-sonnet-5-5",
+    "last_ui_version": None,               # clears WebView2's HTTP caches once after an update (ui/webcache.py)
 }
 
 _SENSITIVE_KEYS = ("token", "whisper", "hideout")

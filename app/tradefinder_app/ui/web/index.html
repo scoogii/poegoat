@@ -4,7 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PoeGoat</title>
-<link rel="stylesheet" href="app.css">
+<script>/* cache-bust: load app.css / app.js with the same ?v=<version> as this page (ui/webcache.py) */
+(function(){var v=new URLSearchParams(location.search).get('v')||String(Date.now());window.__UI_V=encodeURIComponent(v);
+document.write('<link rel="stylesheet" href="app.css?v='+window.__UI_V+'">');})();</script>
 </head>
 <body>
 <div class="app">
@@ -152,6 +154,6 @@
 </div>
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
-<script src="app.js"></script>
+<script>document.write('<script src="app.js?v='+window.__UI_V+'"><\/script>');</script>
 </body>
 </html>
