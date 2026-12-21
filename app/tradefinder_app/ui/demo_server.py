@@ -2,7 +2,7 @@
 
 Real code paths, fake network: the real scorer rates realistic mock listings against
 the DEMO build (demo/build9.xml, sample data only), the real price-check code parses mock poe.ninja JSON, the real character-sync code
-reads mock account JSON, and the first search hits a mock 429 so the rate-limit toast shows.
+reads mock account JSON, and the mock site sends realistic X-Rate-Limit-* headers.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from ..context import build_context
 from ..pricecheck.ninja import NinjaFetcher
 from ..scoring.adapter import ScorerAdapter
 from ..trade.match import check_listing
+from ..trade.cancel import Cancelled
 from ..trade.transport import HttpResponse
 from .api import Api
 
@@ -67,32 +68,77 @@ class DemoShell:
         return self.ctx.prices.hotkey_state
 
 
-class DemoTransport:
-    """Mock pathofexile.com: search, fetch, character-window. First search answers 429 once."""
+class MockLimits:
+    """A small model of the site's limiter, so the demo sends realistic X-Rate-Limit-* headers."""
 
-    def __init__(self, first_search_429: bool = True, parse_lines=None):
+    POLICIES = {"search": ("trade-search-request-limit", {"Ip": "5:10:60,15:60:300,30:300:1800", "Account": "3:5:60"}),
+                "fetch": ("trade-fetch-request-limit", {"Ip": "12:4:60,16:12:300"})}
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.hits = {"search": [], "fetch": []}
+
+    def hit(self, kind):
+        self.hits[kind].append(self.clock())
+
+    def headers(self, kind, penalty=0):
+        policy, rules = self.POLICIES[kind]
+        now = self.clock()
+        h = {"x-rate-limit-policy": policy, "x-rate-limit-rules": ",".join(rules)}
+        for rule, spec in rules.items():
+            states = []
+            for part in spec.split(","):
+                _mx, period, _pen = (int(x) for x in part.split(":"))
+                n = sum(1 for t in self.hits[kind] if now - t < period)
+                states.append(f"{n}:{period}:{penalty}")
+            h[f"x-rate-limit-{rule.lower()}"] = spec
+            h[f"x-rate-limit-{rule.lower()}-state"] = ",".join(states)
+        return h
+
+
+class DemoTransport:
+    """Mock pathofexile.com: search, fetch, character-window, with realistic rate-limit headers.
+
+    `latency` (s) makes requests take a while (screenshots of a running search); cancel tokens
+    interrupt it like an aborted webview fetch. `first_search_429` answers the first search 429 once."""
+
+    EXTRA_NAMES = ["Grim Spiral", "Ember Coil", "Doom Knot", "Viper Band", "Storm Whorl", "Rune Loop",
+                   "Hollow Coil", "Dread Turn", "Woe Band", "Cinder Loop"]
+
+    def __init__(self, first_search_429: bool = False, parse_lines=None, latency: float = 0.25,
+                 extra_listings: bool = False):
         self.listings = json.loads((DEMO / "listings.json").read_text(encoding="utf-8"))["result"]
         self.by_id = {l["id"]: l for l in self.listings}
+        if extra_listings:
+            self.add_extra_listings()
         self.account = json.loads((DEMO / "account.json").read_text(encoding="utf-8"))
         self._429 = first_search_429
         self.parse_lines = parse_lines           # scorer's mod parser, to apply stat filters like the site
+        self.latency = latency
+        self.limits = MockLimits()
         self.calls = []
 
-    def request(self, method, path, body=None):
+    def request(self, method, path, body=None, cancel=None):
         self.calls.append((method, path))
-        rl = {"x-rate-limit-policy": "trade-search-request-limit", "x-rate-limit-rules": "Ip",
-              "x-rate-limit-ip": "8:10:60,15:60:120", "x-rate-limit-ip-state": "1:10:0,1:60:0"}
-        time.sleep(0.25)
+        if cancel is not None:
+            if cancel.wait(self.latency):
+                raise Cancelled(cancel.reason or "cancelled")
+        else:
+            time.sleep(self.latency)
         if path.startswith("/api/trade2/search/"):
+            self.limits.hit("search")
             if self._429:
                 self._429 = False
-                return HttpResponse(429, {**rl, "retry-after": "4", "x-rate-limit-ip-state": "9:10:4,9:60:0"},
+                return HttpResponse(429, {**self.limits.headers("search", penalty=4), "retry-after": "4"},
                                     '{"error":{"code":3,"message":"Rate limit exceeded"}}')
             ids = [i for i, l in self.by_id.items() if self._within_price(l, body) and self._matches_stats(l, body)]
-            return HttpResponse(200, rl, json.dumps({"id": "DemoQ1d", "result": ids, "total": len(ids) + 41}))
+            return HttpResponse(200, self.limits.headers("search"),
+                                json.dumps({"id": "DemoQ1d", "result": ids, "total": len(ids) + 41 if ids else 0}))
         if path.startswith("/api/trade2/fetch/"):
+            self.limits.hit("fetch")
             ids = path.split("/api/trade2/fetch/")[1].split("?")[0].split(",")
-            return HttpResponse(200, {}, json.dumps({"result": [self.by_id[i] for i in ids if i in self.by_id]}))
+            return HttpResponse(200, self.limits.headers("fetch"),
+                                json.dumps({"result": [self.by_id[i] for i in ids if i in self.by_id]}))
         if path.startswith("/api/trade2/data/leagues"):
             return HttpResponse(200, {}, json.dumps({"result": [
                 {"id": "Conquerors of Wraeclast", "realm": "poe2", "text": "Conquerors of Wraeclast"},
@@ -104,6 +150,14 @@ class DemoTransport:
             return HttpResponse(200, {}, json.dumps(self.account["items"]))
         return HttpResponse(404, {}, "{}")
 
+    def add_extra_listings(self):
+        """Screenshots: a second page of (renamed, pricier) listings so "Load more" and its cancel show."""
+        for l, name in zip(list(self.listings), self.EXTRA_NAMES):
+            c = json.loads(json.dumps(l))
+            c["id"], c["item"]["name"] = c["id"] + "b", name
+            c["listing"]["price"]["amount"] = round(c["listing"]["price"]["amount"] * 1.4, 1)
+            self.listings.append(c)
+            self.by_id[c["id"]] = c
 
     def _matches_stats(self, listing, body):
         if self.parse_lines is None or not body:
@@ -174,7 +228,7 @@ def build_demo_context(data_dir: Path, claude: bool = True):
     scorer = ScorerAdapter()
     ctx = build_context(DemoTransport(parse_lines=scorer.mod_parser()), data_dir, demo=True, scorer=scorer,
                         ninja_fetcher=NinjaFetcher(demo_ninja_opener()),
-                        intervals={"search": 1.0, "fetch": 0.6, "data": 0.5},
+                        intervals={"search": 1.0, "fetch": 0.5, "data": 0.5},
                         keystore=MemoryKeyStore(DEMO_CLAUDE_KEY if claude else None),
                         claude_opener=FakeAnthropic(demo_conversation))
     # Demo only: show the sample reference builds that ship with the scorer (scorer/refs).

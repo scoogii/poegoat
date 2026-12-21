@@ -2,7 +2,9 @@
 
 The page polls `poll()` (like trade-search jobs) and gets the whole UI transcript; text streams in
 as it arrives. At most MAX_STEPS model calls per question; the last one is sent with
-tool_choice "none" so Claude has to answer in words.
+tool_choice "none". If a question still ends without words (the step cap, or a model that answers a
+tool_choice "none" call with tool calls anyway), one more call asks for the summary with tools off,
+so Claude always ends with a recommendation, or the UI says it stopped early.
 """
 from __future__ import annotations
 
@@ -15,10 +17,18 @@ from typing import Any, Callable, Dict, List, Optional
 from .. import applog
 from .claude_api import DEFAULT_MODEL, MODEL_IDS, ClaudeApiError, ClaudeClient
 from .keystore import redact
-from .tools import ToolRunner
+from .tools import MAX_SEARCHES, ToolRunner
 
-MAX_STEPS = 8
+MAX_STEPS = 12
 MAX_TOKENS = 8000
+FINAL_NUDGE = ("(PoeGoat: {why} Answer the question now in words, from what you already have: a short summary "
+               "and a concrete recommendation. Do not call tools.)")
+STOPPED_EARLY = ("Claude stopped early without a final answer. Ask it to \"sum up what you found\", or ask a "
+                 "narrower question.")
+
+
+def _has_text(content: List[Dict[str, Any]]) -> bool:
+    return any(b.get("type") == "text" and (b.get("text") or "").strip() for b in content or [])
 TOOL_PROGRESS = {"search_trade": "Searching trade…", "simulate_plan": "Simulating plan…",
                  "price_check": "Checking poe.ninja…", "get_build_summary": "Reading your build…",
                  "get_slot_needs": "Reading slot needs…", "make_trade_link": "Building a trade link…"}
@@ -29,8 +39,10 @@ You are a PoE2 build and trade assistant for this player's own character. Today 
 How to work:
 - Use the tools for facts. Build numbers come from get_build_summary and get_slot_needs; listings and prices only \
 from search_trade and price_check. Never invent listings, prices or stats.
-- search_trade runs a real, rate-limited search through the user's signed-in PoeGoat window. Keep each search \
-focused (2-4 stats) and don't repeat the same search. If it returns not_signed_in, ask the user to click \
+- search_trade runs a real, rate-limited search through the user's signed-in PoeGoat window. You have at most \
+{max_searches} search_trade calls per question (enforced: after that it returns search_budget_used), so plan them: \
+the slots that matter most first, 2-4 stats each, never the same search twice. If a search returns 0 results, \
+loosen the filter its "zero_results" hint names. When the budget is used, recommend from what you have. If it returns not_signed_in, ask the user to click \
 "Open sign-in window" (bottom left of PoeGoat), sign in, and ask again; offer make_trade_link meanwhile.
 - PLAN RULE (mandatory): before recommending ANY change that affects resistances, attributes or Spirit (a gear \
 swap, a rune, removing an item, or a passive change), you MUST call simulate_plan with the FULL set of changes you are \
@@ -116,7 +128,8 @@ class ChatSession:
 
     def system_prompt(self) -> str:
         s = self.ctx.storage.get_settings()
-        return SYSTEM_TEMPLATE.format(today=self.today(), league=s.get("league"), profile=profile_summary(self.ctx.trade))
+        return SYSTEM_TEMPLATE.format(today=self.today(), league=s.get("league"), max_searches=MAX_SEARCHES,
+                                      profile=profile_summary(self.ctx.trade))
 
     def send(self, text: str) -> Dict[str, Any]:
         text = (text or "").strip()
@@ -185,30 +198,44 @@ class ChatSession:
         snapshot = list(self.api_messages)
         msgs = snapshot + [{"role": "user", "content": text}]
         system = self.system_prompt()
+        if hasattr(self.tools, "begin_question"):
+            self.tools.begin_question()                   # resets the per-question search budget
         try:
+            answered, why = False, "the answer ended without a summary."
             for step in range(MAX_STEPS):
                 if self._cancel.is_set():
                     raise ClaudeApiError("stopped", "Stopped.")
                 body = {"model": self.model(), "max_tokens": MAX_TOKENS, "system": system,
                         "messages": msgs, "tools": self.tools.definitions()}
-                if step == MAX_STEPS - 1:
+                last = step == MAX_STEPS - 1
+                if last:
                     body["tool_choice"] = {"type": "none"}        # last step: answer in words
                 self.last_request = body
                 self._set_status("Thinking…" if step == 0 else "Reading the results…")
                 msg = self.client.stream(body, on_text=self._append_text, cancel=self._cancel)
                 content = msg["content"]
-                msgs = msgs + [{"role": "assistant", "content": content}]
                 uses = [b for b in content if b.get("type") == "tool_use"]
-                if msg.get("stop_reason") != "tool_use" or not uses:
+                if msg.get("stop_reason") != "tool_use" or not uses or last:
+                    kept = [b for b in content if b.get("type") != "tool_use"]   # tools can't run any more
+                    if kept:
+                        msgs = msgs + [{"role": "assistant", "content": kept}]
                     if msg.get("stop_reason") == "max_tokens":
                         self._append_text("\n\n*(Answer cut off: it hit the length limit. Ask me to continue.)*")
+                        answered = True
+                    else:
+                        answered = _has_text(kept) and not (uses and last)
+                    if uses and last:
+                        why = f"the {MAX_STEPS}-step limit for one question is reached."
                     break
+                msgs = msgs + [{"role": "assistant", "content": content}]
                 results = []
                 for b in uses:
                     if self._cancel.is_set():
                         raise ClaudeApiError("stopped", "Stopped.")
                     results.append(self._run_tool(b))
                 msgs = msgs + [{"role": "user", "content": results}]
+            if not answered:
+                msgs = self._final_answer(msgs, system, why)
             with self._lock:
                 if self._run_gen == self.gen:
                     self.api_messages = msgs
@@ -238,6 +265,35 @@ class ChatSession:
             with self._lock:
                 self.busy, self.status = False, ""
                 self._bump()
+
+    def _final_answer(self, msgs: List[Dict[str, Any]], system: str, why: str) -> List[Dict[str, Any]]:
+        """One last call with tools off so the question always ends with a summary and recommendation."""
+        if self._cancel.is_set():
+            raise ClaudeApiError("stopped", "Stopped.")
+        nudge = {"type": "text", "text": FINAL_NUDGE.format(why=why)}
+        if msgs and msgs[-1]["role"] == "user" and isinstance(msgs[-1]["content"], list):
+            msgs = msgs[:-1] + [{"role": "user", "content": list(msgs[-1]["content"]) + [nudge]}]
+        elif msgs and msgs[-1]["role"] == "user":
+            msgs = msgs[:-1] + [{"role": "user", "content": [{"type": "text", "text": str(msgs[-1]["content"])}, nudge]}]
+        else:
+            msgs = msgs + [{"role": "user", "content": [nudge]}]
+        body = {"model": self.model(), "max_tokens": MAX_TOKENS, "system": system, "messages": msgs,
+                "tools": self.tools.definitions(), "tool_choice": {"type": "none"}}
+        self.last_request = body
+        self._set_status("Writing the answer…")
+        applog.log.info("Ask Claude: asking for a final answer (%s)", why)
+        with self._lock:
+            parts = self._cur()["parts"]
+            if parts and parts[-1]["type"] == "text":
+                parts.append({"type": "text", "text": ""})        # start a fresh paragraph after the tool cards
+        msg = self.client.stream(body, on_text=self._append_text, cancel=self._cancel)
+        kept = [b for b in msg["content"] if b.get("type") != "tool_use"]
+        if _has_text(kept):
+            return msgs + [{"role": "assistant", "content": kept}]
+        with self._lock:
+            self._cur()["parts"].append({"type": "note", "text": STOPPED_EARLY})
+            self._bump()
+        return msgs + [{"role": "assistant", "content": "(No final answer.)"}]
 
     def _run_tool(self, block: Dict[str, Any]) -> Dict[str, Any]:
         name, args = block.get("name"), block.get("input") or {}

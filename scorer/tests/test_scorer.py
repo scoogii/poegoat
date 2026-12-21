@@ -157,6 +157,22 @@ class TestScoring(unittest.TestCase):
         self.assertEqual(flt["pseudo.pseudo_total_cold_resistance"], 17)
         self.assertEqual(q["query"]["filters"]["type_filters"]["filters"]["category"]["option"], "accessory.ring")
 
+    def test_needs_detail_prefill_with_reasons(self):
+        lines, q, pre = scorer.slot_needs_detail(self.p, "Ring 2", self.bench)
+        self.assertEqual((lines, q), scorer.slot_needs(self.p, "Ring 2", self.bench))
+        by = {x["stat"]: x for x in pre}
+        self.assertEqual(by["light_res"]["min"], 21)
+        self.assertEqual(by["light_res"]["group"], "and")
+        self.assertIn("keeps lightning at 75% when you swap out your current ring 2", by["light_res"]["why"])
+        self.assertEqual(by["chaos_res"]["group"], "count")
+        self.assertIn("chaos res", by["chaos_res"]["why"])
+        # one prefill entry per filter in the query
+        n = sum(len(g["filters"]) for g in q["query"]["stats"])
+        self.assertEqual(len(pre), n)
+        self.assertTrue(all(x["why"] for x in pre))
+        _, _, boots = scorer.slot_needs_detail(self.p, "Boots", self.bench)
+        self.assertIn("current boots (they give 18", " ".join(x["why"] for x in boots))
+
 
 class TestSimilar(unittest.TestCase):
     def test_mock_ninja_json_and_codes_file(self):

@@ -1,17 +1,18 @@
-"""trade2 client: search + fetch through a Transport, with polite rate limiting."""
+"""trade2 client: search + fetch, every request queued through the one TradeScheduler."""
 from __future__ import annotations
 
-import json
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
-from .ratelimit import (DEFAULT_DATA_INTERVAL, DEFAULT_FETCH_INTERVAL, DEFAULT_SEARCH_INTERVAL, RateLimiter,
-                        RateLimitHalted)
-from .transport import HttpResponse, Transport, TransportError
+from .cancel import Cancelled, CancelToken
+from .ratelimit import RateLimitHalted
+from .scheduler import TradeScheduler, wait_message
+from .transport import HttpResponse, TransportError
 
 FETCH_BATCH = 10            # API maximum per fetch call
-DEFAULT_MAX_RESULTS = 30    # polite cap per search (3 fetch calls)
+FIRST_PAGE = 10             # fetched straight after a search (one fetch call)
+DEFAULT_MAX_RESULTS = 20    # default cap per search: 10 now, 10 more on "Load more"
 HARD_MAX_RESULTS = 50
 
 
@@ -46,71 +47,72 @@ def _api_message(resp: HttpResponse) -> str:
 
 
 class TradeClient:
-    def __init__(self, transport: Transport, league: str, *, status: Optional[StatusFn] = None,
-                 search_limiter: Optional[RateLimiter] = None, fetch_limiter: Optional[RateLimiter] = None,
-                 data_limiter: Optional[RateLimiter] = None):
-        self.transport = transport
+    def __init__(self, scheduler: TradeScheduler, league: str, *, status: Optional[StatusFn] = None,
+                 token: Optional[CancelToken] = None, on_wait_reason: Optional[Callable[[str, str], None]] = None):
+        self.scheduler = scheduler
         self.league = league
         self.status = status or (lambda msg, wait=None: None)
-        self.search_limiter = search_limiter or RateLimiter("search", DEFAULT_SEARCH_INTERVAL)
-        self.fetch_limiter = fetch_limiter or RateLimiter("fetch", DEFAULT_FETCH_INTERVAL)
-        self.data_limiter = data_limiter or RateLimiter("data", DEFAULT_DATA_INTERVAL)
+        self.token = token or CancelToken()
+        self._reason = on_wait_reason or (lambda reason, kind: None)
+
+    def _on_wait(self, seconds: float, reason: str, kind: str) -> None:
+        self._reason(reason, kind)
+        self.status(wait_message(seconds, reason, kind), seconds)
 
     # ------------------------------------------------------------------
-    def _call(self, limiter: RateLimiter, method: str, path: str, body: Optional[dict] = None) -> Any:
-        while True:
-            limiter.acquire(on_wait=lambda s: self.status(f"Rate limited, waiting {int(s + 0.999)}s", s))
-            resp = self.transport.request(method, path, body)
-            limiter.record_response(resp.status, resp.headers)
-            if resp.status == 200:
-                try:
-                    return resp.json()
-                except ValueError as e:
-                    raise TradeApiError(f"Unexpected non-JSON reply from trade site: {e}", 200, "api") from e
-            if resp.status == 429:
-                if limiter.halted:
-                    raise RateLimitHalted("The trade site keeps saying 'too many requests'. Stopped for now; "
-                                          "wait a few minutes and restart the app.")
-                self.status("Rate limited by the trade site, backing off", limiter.wait_time())
-                continue   # acquire() above waits out Retry-After / backoff
-            msg = _api_message(resp)
-            if resp.status == 403 and _looks_like_cloudflare(resp):
-                raise TradeApiError("Cloudflare check needed: switch to the sign-in window, complete the check, "
-                                    "then search again.", 403, "cloudflare")
-            if resp.status in (401, 403):
-                raise TradeApiError(msg or "Not signed in (or the session expired). Sign in again in the "
-                                    "sign-in window.", resp.status, "auth")
-            if resp.status == 400:
-                raise TradeApiError(f"The trade site rejected the query: {msg or resp.text[:200]}", 400, "query")
-            if resp.status == 404:
-                raise TradeApiError(f"Not found (check the league name): {msg or path}", 404, "query")
-            raise TradeApiError(f"Trade site error {resp.status}: {msg or resp.text[:200]}", resp.status, "api")
+    def _call(self, kind: str, method: str, path: str, body: Optional[dict] = None) -> Any:
+        resp = self.scheduler.request(kind, method, path, body, token=self.token, on_wait=self._on_wait)
+        if resp.status == 200:
+            try:
+                return resp.json()
+            except ValueError as e:
+                raise TradeApiError(f"Unexpected non-JSON reply from trade site: {e}", 200, "api") from e
+        msg = _api_message(resp)
+        if resp.status == 403 and _looks_like_cloudflare(resp):
+            raise TradeApiError("Cloudflare check needed: switch to the sign-in window, complete the check, "
+                                "then search again.", 403, "cloudflare")
+        if resp.status in (401, 403):
+            raise TradeApiError(msg or "Not signed in (or the session expired). Sign in again in the "
+                                "sign-in window.", resp.status, "auth")
+        if resp.status == 400:
+            raise TradeApiError(f"The trade site rejected the query: {msg or resp.text[:200]}", 400, "query")
+        if resp.status == 404:
+            raise TradeApiError(f"Not found (check the league name): {msg or path}", 404, "query")
+        raise TradeApiError(f"Trade site error {resp.status}: {msg or resp.text[:200]}", resp.status, "api")
 
     # ------------------------------------------------------------------
     def search(self, body: Dict[str, Any]) -> SearchResult:
         self.status("Searching…", None)
         path = f"/api/trade2/search/poe2/{urllib.parse.quote(self.league)}"
-        data = self._call(self.search_limiter, "POST", path, body) or {}
+        data = self._call("search", "POST", path, body) or {}
         return SearchResult(id=str(data.get("id", "")), ids=list(data.get("result") or []),
                             total=int(data.get("total") or 0), inexact=bool(data.get("inexact")))
 
-    def fetch(self, search: SearchResult, max_results: int = DEFAULT_MAX_RESULTS) -> List[Dict[str, Any]]:
+    def fetch_batch(self, search_id: str, ids: List[str]) -> List[Dict[str, Any]]:
+        """One fetch call (≤ 10 ids)."""
+        if not ids:
+            return []
+        if len(ids) > FETCH_BATCH:
+            raise ValueError("at most 10 ids per fetch")
+        path = f"/api/trade2/fetch/{','.join(ids)}?query={urllib.parse.quote(search_id)}"
+        data = self._call("fetch", "GET", path) or {}
+        return [r for r in (data.get("result") or []) if r]
+
+    def fetch(self, search: SearchResult, max_results: int = FIRST_PAGE) -> List[Dict[str, Any]]:
         n = max(0, min(int(max_results), HARD_MAX_RESULTS))
         ids = search.ids[:n]
         out: List[Dict[str, Any]] = []
         for i in range(0, len(ids), FETCH_BATCH):
             batch = ids[i:i + FETCH_BATCH]
-            self.status(f"Fetching listings {i + 1}–{i + len(batch)} of {len(ids)}…", None)
-            path = f"/api/trade2/fetch/{','.join(batch)}?query={urllib.parse.quote(search.id)}"
-            data = self._call(self.fetch_limiter, "GET", path) or {}
-            out.extend(r for r in (data.get("result") or []) if r)
+            self.status(f"Fetching listings {i + 1}–{i + len(batch)}…", None)
+            out.extend(self.fetch_batch(search.id, batch))
         return out
 
     def leagues(self) -> List[Dict[str, Any]]:
-        data = self._call(self.data_limiter, "GET", "/api/trade2/data/leagues") or {}
+        data = self._call("data", "GET", "/api/trade2/data/leagues") or {}
         res = data.get("result") or []
         return [l for l in res if l.get("realm", "poe2") == "poe2"] or res
 
 
-__all__ = ["TradeClient", "TradeApiError", "SearchResult", "RateLimitHalted", "TransportError",
-           "DEFAULT_MAX_RESULTS", "FETCH_BATCH"]
+__all__ = ["TradeClient", "TradeApiError", "SearchResult", "RateLimitHalted", "TransportError", "Cancelled",
+           "DEFAULT_MAX_RESULTS", "FETCH_BATCH", "FIRST_PAGE"]

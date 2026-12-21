@@ -43,15 +43,15 @@ _FROM_SCORER: Dict[str, Callable[[Dict[str, float]], Optional[float]]] = {
     "fire_dmg": lambda s: s.get("fire_dmg", 0.0),
     "ignite_mag": lambda s: s.get("ignite_mag", 0.0),
     "added_fire_attacks": lambda s: s.get("added_fire_attacks", 0.0),
+    "added_fire_local": lambda s: s.get("added_fire", 0.0),
+    "ele_dmg_attacks": lambda s: s.get("ele_dmg_attacks", 0.0),
     "proj_levels": lambda s: s.get("proj_levels", 0.0),
 }
 
 _ID_INDEX: Dict[str, Tuple[str, str]] = {}
 for _s in STATS.values():
-    if _s.pseudo_id:
-        _ID_INDEX[_s.pseudo_id] = (_s.key, "pseudo")
-    if _s.explicit_id:
-        _ID_INDEX[_s.explicit_id] = (_s.key, "explicit")
+    for _id, _scope in _s.all_ids():
+        _ID_INDEX.setdefault(_id, (_s.key, _scope))
 
 
 def stat_value(item: Dict[str, Any], stat_id: str, parse_lines: ParseFn,

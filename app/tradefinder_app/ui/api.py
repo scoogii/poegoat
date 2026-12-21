@@ -19,6 +19,7 @@ from .. import GITHUB_REPO, __version__, applog, pob
 from ..character import CLASS_NAMES, CharacterSyncError, class_name_warning
 from ..context import AppContext
 from ..pricecheck.parser import parse_item
+from ..trade.cancel import Cancelled
 from ..trade.client import TradeApiError
 from ..trade.query import QueryError, SearchRequest, parse_request_text
 from ..trade.ratelimit import RateLimitHalted
@@ -30,7 +31,18 @@ from ..assistant.keystore import KeyFormatError, mask
 
 _KIND = {QueryError: "input", pob.PobError: "input", CharacterSyncError: "sync", TradeApiError: "api",
          RateLimitHalted: "rate_limit", TransportError: "transport", UpdateError: "update",
-         ClaudeApiError: "claude", KeyFormatError: "input", ValueError: "input"}
+         ClaudeApiError: "claude", KeyFormatError: "input", ValueError: "input", Cancelled: "cancelled"}
+
+
+def _limits_for_diagnostics(b: Dict[str, Any]) -> Dict[str, Any]:
+    """Rate-limit state per policy (no bodies, no cookies): what the trade site allowed and what was used."""
+    out: Dict[str, Any] = {"summary": b.get("text"), "waiting": b.get("waiting")}
+    for k, p in (b.get("policies") or {}).items():
+        out[k] = {"policy": p.get("policy"), "level": p.get("level"), "from_server": p.get("known"),
+                  "429_in_a_row": p.get("consecutive_429"),
+                  "windows": [f"{w['rule']} {w['used']}/{w['allowed']} (max {w['max']}) per {w['period']:g}s"
+                              for w in p.get("windows") or []]}
+    return out
 
 
 class Api:
@@ -145,8 +157,24 @@ class Api:
     def _m_job_status(self, job_id: str) -> Dict[str, Any]:
         return self._ctx.trade.job_status(job_id)
 
+    def _m_cancel_search(self, job_id: str = None) -> Dict[str, Any]:
+        """Cancel button / Esc: returns at once; queued requests are dropped, a fetch is aborted."""
+        return self._ctx.trade.cancel_search(job_id)
+
+    def _m_load_more(self, job_id: str) -> Dict[str, Any]:
+        r = self._ctx.trade.load_more(job_id)
+        if "error" in r:
+            raise QueryError(r["error"])
+        return r
+
+    def _m_trade_budget(self) -> Dict[str, Any]:
+        return self._ctx.trade.trade_budget()
+
+    def _m_slot_picker(self) -> Dict[str, Any]:
+        return self._ctx.trade.slot_picker()
+
     def _m_recent_searches(self) -> Any:
-        return self._ctx.storage.recent_searches(15)
+        return self._ctx.trade.recent_searches(10)
 
     def _m_load_leagues(self) -> Any:
         return self._ctx.trade.load_leagues()
@@ -282,6 +310,7 @@ class Api:
                 "os": platform.platform(), "pywebview": pwv, "demo": c.demo, "scorer": c.scorer.status(),
                 "has_build": b is not None, "build": (b or {}).get("summary"),
                 "signin": c.shell.signin_status() if c.shell else None, "prices": c.prices.status(),
+                "trade_limits": _limits_for_diagnostics(c.trade.trade_budget()),
                 "settings": safe, "logs": str(applog.logs_dir() or "")}
         last = (applog.logs_dir() / "last_fetch.json") if applog.logs_dir() else None
         info["last_fetch_saved"] = bool(last and last.is_file())

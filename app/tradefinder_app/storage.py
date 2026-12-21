@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS plans (
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "league": "Conquerors of Wraeclast",   # ❓ confirm via 'Load leagues' / address bar (DESIGN §2)
-    "max_results": 30,
+    "max_results": 20,                     # per search: 10 straight away, 10 more on "Load more" (max 50)
     # Currency rates come from poe.ninja automatically (rates.py). These two are used only while
     # rates_override is ticked.
     "rates_override": False,
@@ -58,7 +58,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "last_rates": None,                    # last live poe.ninja rates {divine, chaos, updated, league}
     "link_format": "q",                    # "q" (Format A) or "b64" (Format B)
     "open_links_in": "browser",            # "browser" or "signin" (the logged-in window)
-    "cache_ttl_s": 120,
+    "cache_ttl_s": 300,                    # same search / page-back within 5 min makes no requests
     "remember_signin": True,
     "signin_check_at_startup": True,       # load the site hidden at startup to see if the saved login still works
     "last_request": None,
@@ -81,6 +81,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "debug_logging": False,                # also save the last raw search/fetch (names redacted) to logs/
     # Ask Claude (the API key itself is NEVER stored here; see assistant/keystore.py)
     "claude_model": "claude-sonnet-5-5",
+    "last_ui_version": None,               # clears WebView2's HTTP caches once after an update (ui/webcache.py)
+    "settings_rev": 1,                     # bumped by Storage._migrate_settings
 }
 
 _SENSITIVE_KEYS = ("token", "whisper", "hideout")
@@ -106,6 +108,19 @@ class Storage:
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
         self.db.commit()
+        self._migrate_settings()
+
+    def _migrate_settings(self) -> None:
+        """v0.4.1: old defaults (30 results = 3 fetches at once, 2 min cache) -> 20 (lazy) and 5 min."""
+        s = self.get_settings()
+        if (s.get("settings_rev") or 0) >= 2:
+            return
+        upd: Dict[str, Any] = {"settings_rev": 2}
+        if s.get("max_results") == 30:
+            upd["max_results"] = 20
+        if s.get("cache_ttl_s") in (60, 120):
+            upd["cache_ttl_s"] = 300
+        self.set_settings(upd)
 
     def close(self) -> None:
         with self._lock:
@@ -179,7 +194,7 @@ class Storage:
 
     def recent_searches(self, limit: int = 20) -> List[Dict[str, Any]]:
         with self._lock:
-            rows = self.db.execute("SELECT id, created_at, league, request_json, total, link FROM searches "
+            rows = self.db.execute("SELECT id, created_at, league, query_hash, request_json, total, link FROM searches "
                                    "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
 

@@ -4,7 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PoeGoat</title>
-<link rel="stylesheet" href="app.css">
+<script>/* cache-bust: load app.css / app.js with the same ?v=<version> as this page (ui/webcache.py) */
+(function(){var v=new URLSearchParams(location.search).get('v')||String(Date.now());window.__UI_V=encodeURIComponent(v);
+document.write('<link rel="stylesheet" href="app.css?v='+window.__UI_V+'">');})();</script>
 </head>
 <body>
 <div class="app">
@@ -54,50 +56,76 @@
       <!-- TRADE -->
       <section class="page" id="page-trade" hidden>
         <div class="trade-layout">
-          <form class="panel form-panel" id="trade-form" autocomplete="off">
-            <div class="panel-head"><h2>What are you looking for?</h2></div>
-            <label class="field">
-              <span class="label">Quick request <span class="hint">press / to focus</span></span>
-              <div class="input-row">
-                <input id="req-text" type="text" placeholder="e.g. ring 80 life, chaos 15, lightning 25 under 50 ex">
-                <button type="button" class="btn btn-ghost" id="btn-parse" title="Fill the form from the text">Fill</button>
-              </div>
-              <span class="field-note" id="parse-notes"></span>
+          <form class="panel form-panel" id="trade-form" autocomplete="off" novalidate>
+            <label class="quick">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/></svg>
+              <input id="req-text" type="text" placeholder="Quick request: ring, life, chaos res, under 50 ex" aria-label="Quick request (press / to focus)">
+              <kbd>/</kbd>
             </label>
-            <div class="grid2">
-              <label class="field"><span class="label">Slot</span><select id="f-slot"></select></label>
-              <label class="field"><span class="label">Rarity</span>
-                <select id="f-rarity"><option value="nonunique">Rare / magic</option><option value="unique">Unique</option><option value="any">Any</option></select></label>
+            <div class="field-note quick-notes" id="parse-notes" aria-live="polite"></div>
+
+            <div class="sect">
+              <div class="sect-head"><span class="label">Start from your build</span><span class="hint" id="slot-current"></span></div>
+              <div class="slot-chips" id="slot-chips" role="radiogroup" aria-label="Gear slot"></div>
+              <div class="slot-line"><span class="dim">Item type</span> <select id="f-slot" class="w-auto sel-sm" aria-label="Item type"></select>
+                <span class="blockers-line" id="slot-blockers"></span></div>
             </div>
-            <div class="field">
-              <div class="label-row"><span class="label">Stats (minimum)</span>
-                <label class="mini-toggle"><input type="checkbox" id="f-allstats"> show all</label></div>
-              <div id="stat-list" class="stat-list"></div>
+
+            <div class="sect">
+              <div class="sect-head"><span class="label">Stats</span>
+                <span class="match"><select id="f-match" class="sel-sm" aria-label="Match"><option value="all">Match all</option><option value="count">At least</option></select><input id="f-count" type="number" min="1" value="2" class="w-num num-sm" aria-label="at least how many" hidden></span></div>
+              <div class="stat-chips" id="stat-chips"></div>
+              <div class="add-stat">
+                <input id="add-stat" type="text" placeholder="+ Add stat" aria-label="Add a stat" role="combobox" aria-expanded="false" aria-controls="add-stat-list" aria-autocomplete="list">
+                <ul class="typeahead" id="add-stat-list" role="listbox" hidden></ul>
+              </div>
+              <ul class="why-list" id="why-list"></ul>
+              <label class="toggle keep-caps" title="Adds the resistance minimums a replacement needs so every resistance stays at its cap"><input type="checkbox" id="f-keepcaps" checked><span></span>Keep my resistances capped</label>
             </div>
-            <div class="grid2 price-row">
-              <label class="field"><span class="label">Max price</span>
-                <div class="input-row"><input id="f-price" type="number" min="0" step="any" placeholder="any">
-                <select id="f-currency" class="w-auto"><option value="">ex equiv.</option><option value="exalted">exalted</option><option value="divine">divine</option><option value="chaos">chaos</option></select></div></label>
-              <label class="field"><span class="label">Match</span>
-                <div class="input-row"><select id="f-match" class="w-auto"><option value="all">all stats</option><option value="count">at least</option></select>
-                <input id="f-count" type="number" min="1" value="2" class="w-num" aria-label="at least how many"></div></label>
+
+            <div class="sect">
+              <div class="sect-head"><span class="label">Budget</span><span class="hint" id="budget-conv"></span></div>
+              <div class="input-row budget-row"><input id="f-price" type="number" min="0" step="any" placeholder="any price" aria-label="Max price">
+                <select id="f-currency" class="w-auto" aria-label="Currency"><option value="">ex (any currency)</option><option value="divine">divine only</option><option value="exalted">exalted only</option><option value="chaos">chaos only</option></select></div>
+              <div class="field-note" id="budget-note">"ex (any currency)" counts every listing at the site's exchange rates. "exalted only" skips listings priced in divine or chaos.</div>
             </div>
-            <div class="toggles">
-              <label class="toggle"><input type="checkbox" id="f-instant" checked><span></span>Instant buyout</label>
-              <label class="toggle"><input type="checkbox" id="f-corrupt"><span></span>Not corrupted</label>
-              <label class="toggle" title="Count only explicit mods: ignores runes and implicits (useful for socketable gear)"><input type="checkbox" id="f-explicit"><span></span>Explicit mods</label>
-              <label class="toggle"><input type="checkbox" id="f-reqlvl" checked><span></span>Wearable at my level</label>
-            </div>
+
+            <details class="more" id="more-filters">
+              <summary>More filters <span class="dim" id="more-summary"></span></summary>
+              <div class="grid2">
+                <label class="field"><span class="label">Rarity</span>
+                  <select id="f-rarity"><option value="nonunique">Rare / magic</option><option value="unique">Unique</option><option value="any">Any</option></select></label>
+                <label class="field"><span class="label">Min item level</span><input id="f-ilvl" type="number" min="1" max="100" placeholder="any"></label>
+              </div>
+              <div class="toggles">
+                <label class="toggle"><input type="checkbox" id="f-instant" checked><span></span>Instant buyout</label>
+                <label class="toggle"><input type="checkbox" id="f-reqlvl" checked><span></span>Wearable at my level</label>
+                <label class="toggle"><input type="checkbox" id="f-corrupt"><span></span>Not corrupted</label>
+                <label class="toggle" title="Count only explicit mods: ignores runes and implicits (useful for socketable gear)"><input type="checkbox" id="f-explicit"><span></span>Explicit mods only</label>
+                <label class="toggle"><input type="checkbox" id="f-openpre"><span></span>Open prefix</label>
+                <label class="toggle"><input type="checkbox" id="f-opensuf"><span></span>Open suffix</label>
+              </div>
+            </details>
+
             <div class="form-actions">
-              <button type="submit" class="btn btn-gold btn-lg" id="btn-search">Search &amp; score</button>
-              <button type="button" class="btn btn-ghost" id="btn-copylink" title="Copy a prefilled trade-site link">Copy search link</button>
-              <button type="button" class="btn btn-ghost" id="btn-opensearch">Open on trade site</button>
+              <button type="submit" class="btn btn-gold btn-lg btn-primary" id="btn-search"><span>Find upgrades</span><kbd>Enter</kbd></button>
+              <div class="secondary"><button type="button" class="btn btn-ghost btn-sm" id="btn-copylink">Copy trade link</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-opensearch">Open on trade site</button></div>
             </div>
-            <p class="fine">Never buys, whispers or travels for you. You click <b>Travel to Hideout</b> yourself on the trade site.</p>
+            <div class="budget-pill" id="budget-pill" aria-live="polite"></div>
+            <p class="fine">Searches only when you click. Never buys, whispers or travels: you click <b>Travel to Hideout</b> yourself.</p>
+
+            <div class="recent" id="recent"></div>
           </form>
           <div class="results-col">
             <div id="plan-tray"></div>
-            <div id="search-status" class="status-bar" hidden><div class="spinner"></div><span id="search-status-text"></span><div class="progress"><i></i></div></div>
+            <div id="search-status" class="status-bar" hidden role="status">
+              <div class="spinner"></div>
+              <div class="status-main"><span id="search-status-text"></span><span class="countdown" id="search-countdown" hidden></span></div>
+              <span class="budget" id="status-budget"></span>
+              <button type="button" class="btn btn-cancel" id="btn-cancel">Cancel <kbd>Esc</kbd></button>
+              <div class="progress"><i></i></div>
+            </div>
             <div id="results"></div>
           </div>
         </div>
@@ -152,6 +180,6 @@
 </div>
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
-<script src="app.js"></script>
+<script>document.write('<script src="app.js?v='+window.__UI_V+'"><\/script>');</script>
 </body>
 </html>

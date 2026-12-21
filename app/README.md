@@ -57,21 +57,30 @@ py main.py
 
 ## 3. Find upgrades (Trade Finder)
 
-![Trade Finder results](screenshots/03-trade-results-expanded.png)
+![Trade Finder: a slot picked, stats prefilled](screenshots/02-trade-form.png)
 
 1. Go to **Trade Finder**. You can also click **Find upgrade →** on any slot on the Character page.
-2. Either type a quick request and press **Fill**, for example:
-   `ring 80 life, chaos 15, lightning 25 under 50 ex`
-   or pick the **slot**, tick the **stats** and type their minimum values.
-3. Set **Max price**. "ex equiv." means the price in Exalted Orbs or the equivalent in other currencies.
-4. Keep **Instant buyout** on to see only items you can buy straight from a Merchant tab.
-5. Click **Search & score**. You'll see up to 30 listings, best first:
-   - **Score badge (0–10):** green = clear upgrade, yellow = sidegrade, red = worse or **FAIL** (for example, it would drop a resistance below 75%).
-   - Click a row to see **why**. Each line shows how much it moved the score.
-6. Click **Open on trade site** on the item you like. You land on the trade site, already filtered to that seller and your stats. Click **Travel to Hideout** there yourself.
+2. **Start from your build:** click a slot (Helmet … Ring 1, Ring 2, Weapon, Offhand). The stats that slot needs are filled in as chips, each with a one-line *why* (for example "keeps lightning at 75% when you swap out your current belt"). Small badges flag slots worth a look: **↑** similar builds have more life there, **res** your item there holds a resistance cap, **empty** nothing equipped.
+3. Adjust the **stat chips**: type a minimum in a chip, **×** removes it, **+ Add stat** finds any other stat (common ones for the slot come first). Dashed chips are *nice to have*: listings need at least one of them. **Match all / At least N** sits beside them.
+4. **Keep my resistances capped** (on by default) adds the resistance minimums a replacement needs so no resistance drops below its cap.
+5. Set the **Budget**. "ex (any currency)" counts every listing at the trade site's exchange rates; "exalted only" skips listings priced in divine or chaos. The ≈ conversion shows next to it. Rarity, corruption, item level, "wearable at my level", explicit mods and open affixes are under **More filters**.
+6. Or type a **quick request** at the top (press **/**), for example `ring with life and chaos res under 50 ex` or `helm 90+ hp, light res 30, 2 div`, and press **Enter**.
+7. Press **Find upgrades** (or **Enter**). The 10 cheapest matches are fetched and scored first; **Load more** (or scrolling down) fetches 10 more, up to **Settings → Results per search** (20).
+
+![Trade Finder results](screenshots/03-trade-results-expanded.png)
+
+Each card shows the **score (0–10)**, the price, which item it would replace (**vs Ring 2 …**), the key changes as coloured chips (+27 chaos res, −5 life) and whether it **keeps res capped ✓** or what it breaks. Click a card to see every reason. **Sort** by score, price or score per ex; **Hide failing** and **Only upgrades** filter the list. If every listing breaks a cap, a banner offers the exact fix ("Add Cold res ≥ 17") in one click.
+
+Click **Open on trade site** on the item you like. You land on the trade site, already filtered to that seller and your stats. Click **Travel to Hideout** there yourself. **+ Plan** adds it to the what-if plan.
+
+**Cancel:** while a search runs, the button turns into **Cancel** (or press **Esc**). It stops at once and keeps whatever was already scored. Starting a new search cancels the old one.
+
+![A search waiting for the trade site's limit, with Cancel](screenshots/02b-trade-running.png)
+
+**Trade budget:** the small meter shows how much of the trade site's limit is used ("Searches: 3/4 per 10s · fetches ok"). PoeGoat reads the site's rate-limit headers, stays under 80% of every limit, and queues every request (yours and Ask Claude's) in one line. A countdown appears only when it actually has to wait. The same search, a recent search or Load more within 5 minutes makes no new requests (**Recent searches** under the form re-runs one with a click).
 
 Other buttons:
-- **Copy search link** copies a ready-made trade-site link for your search, so you can paste it into Discord or your browser.
+- **Copy trade link** copies a ready-made trade-site link for your search, so you can paste it into Discord or your browser.
 - **Open on trade site** (under the form) opens the whole search.
 
 **The app never buys, whispers or travels for you.** It doesn't even keep the buy tokens the trade site sends.
@@ -171,7 +180,8 @@ Your data (build code, searches, price history, snapshots) is in `%LOCALAPPDATA%
 | Problem | Fix |
 |---|---|
 | **"Cloudflare check needed"** | Bring the sign-in window to the front, complete the check, then search again. During league launch this can happen every ~15 minutes. |
-| **"Rate limited, waiting Ns"** (orange message) | Normal. The trade site tells the app how fast it may search, and the app waits. Don't restart it to skip the wait. |
+| **"Pacing to stay under the trade limit: next search in Ns"** | Normal. PoeGoat waits before the site's limit is reached. Press **Cancel** (Esc) if you'd rather not wait. |
+| **"Rate limited by the trade site, waiting Ns"** (orange) | The site asked PoeGoat to slow down; it waits as long as the site says. After 3 in a row it pauses searches for 5 minutes to protect your account. |
 | **"Stopped after repeated rate-limit errors"** | The app stops by itself after 3 refusals in a row to protect your account. Wait 5–10 minutes, then restart the app. |
 | **"Sign-in window is not open" / "not on pathofexile.com"** | Click **Open sign-in window** and make sure it shows www.pathofexile.com, not some other site. |
 | **"Not signed in / session expired"** | Sign in again in the sign-in window. |

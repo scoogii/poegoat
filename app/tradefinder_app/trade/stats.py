@@ -20,11 +20,28 @@ class StatDef:
     unit: str = ""                # "%", "" ...
     source: str = "design"        # design = DESIGN.md §1.4 table, scorer = scorer.py TRADE_STATS
     note: str = ""
+    # Some mods have a different (local) trade id on some item classes, e.g. Spirit on body armour.
+    # (category prefix, explicit id) pairs; first match wins. Verified in EE2 stats.ndjson "resolve" entries.
+    by_category: Tuple[Tuple[str, str], ...] = ()
 
-    def trade_id(self, explicit_only: bool) -> Optional[str]:
+    @property
+    def short(self) -> str:
+        """Compact chip label, e.g. 'Chaos res', 'Life'."""
+        return SHORT_LABELS.get(self.key, self.label)
+
+    def trade_id(self, explicit_only: bool, category: Optional[str] = None) -> Optional[str]:
+        for prefix, sid in self.by_category:
+            if category and (category == prefix or category.startswith(prefix + ".")):
+                return sid
         if explicit_only and self.explicit_id:
             return self.explicit_id
         return self.pseudo_id or self.explicit_id
+
+    def all_ids(self) -> List[Tuple[str, str]]:
+        """(id, scope) for every id this stat can be searched with (used to read listings back)."""
+        out = [(self.pseudo_id, "pseudo"), (self.explicit_id, "explicit")] + [(sid, "explicit")
+                                                                              for _, sid in self.by_category]
+        return [(i, sc) for i, sc in out if i]
 
 
 STATS: Dict[str, StatDef] = {s.key: s for s in [
@@ -48,16 +65,43 @@ STATS: Dict[str, StatDef] = {s.key: s for s in [
     StatDef("cast_speed", "Cast Speed", None, "explicit.stat_2891184298", "%"),
     StatDef("empty_prefix", "Open prefixes (count)", "pseudo.pseudo_number_of_empty_prefix_mods", None),
     StatDef("empty_suffix", "Open suffixes (count)", "pseudo.pseudo_number_of_empty_suffix_mods", None),
-    StatDef("spirit", "Spirit", None, "explicit.stat_3981240776", source="scorer"),
+    StatDef("spirit", "Spirit", None, "explicit.stat_3981240776", source="scorer",
+            by_category=(("armour.chest", "explicit.stat_2704225257"),)),   # body armour Spirit is a local mod
     StatDef("proj_levels", "+Level of all Projectile Skills", None, "explicit.stat_1202301673", source="scorer"),
     StatDef("stun_threshold", "Stun Threshold", None, "explicit.stat_915769802", source="scorer"),
     StatDef("life_pct", "% increased maximum Life", None, "explicit.stat_983749596", "%", source="scorer"),
-    StatDef("armour_flat", "+ to Armour (global)", None, "explicit.stat_809229260", source="scorer"),
+    StatDef("armour_flat", "+ to Armour", None, "explicit.stat_809229260", source="scorer",
+            by_category=(("armour", "explicit.stat_3484657501"),)),         # local on armour pieces
     StatDef("fire_dmg", "% increased Fire Damage", None, "explicit.stat_3962278098", "%", source="scorer"),
     StatDef("ignite_mag", "% increased Ignite Magnitude", None, "explicit.stat_3791899485", "%", source="scorer"),
     StatDef("added_fire_attacks", "Adds Fire damage to Attacks (avg)", None, "explicit.stat_1573130764",
             source="scorer", note="trade site compares the average of the two numbers"),
+    # Weapons roll the LOCAL "Adds # to # Fire Damage" (EE2 local_minimum_added_fire_damage), never the
+    # global "...to Attacks" one: searching a crossbow for added_fire_attacks always returned 0.
+    StatDef("added_fire_local", "Adds Fire Damage (weapon, avg)", None, "explicit.stat_709508406",
+            source="ee2", note="local weapon mod; the trade site compares the average of the two numbers"),
+    StatDef("ele_dmg_attacks", "% increased Elemental Damage with Attacks", None, "explicit.stat_387439868", "%",
+            source="ee2"),
 ]}
+
+SHORT_LABELS: Dict[str, str] = {
+    "life": "Life", "fire_res": "Fire res", "cold_res": "Cold res", "lightning_res": "Lightning res",
+    "chaos_res": "Chaos res", "all_ele_res_mod": "All ele res (mod)", "total_ele_res": "Total ele res",
+    "total_res": "Total res", "mana": "Mana", "es": "Energy shield", "str": "Strength", "dex": "Dexterity",
+    "int": "Intelligence", "all_attr": "All attributes", "move_speed": "Move speed", "cast_speed": "Cast speed",
+    "empty_prefix": "Open prefixes", "empty_suffix": "Open suffixes", "spirit": "Spirit",
+    "proj_levels": "Projectile levels", "stun_threshold": "Stun threshold", "life_pct": "% Life",
+    "armour_flat": "Armour", "fire_dmg": "Fire damage %", "ignite_mag": "Ignite magnitude",
+    "added_fire_attacks": "Added fire (attacks)", "added_fire_local": "Added fire (weapon)",
+    "ele_dmg_attacks": "Ele dmg w/ attacks",
+}
+
+
+def resolve_stat(key: str, slot_key: str) -> str:
+    """The stat a request really means on this slot (weapons: added fire is the local mod)."""
+    if key == "added_fire_attacks" and SLOTS.get(slot_key) and SLOTS[slot_key].group == "Weapons":
+        return "added_fire_local"
+    return key
 
 _RES = ["life", "fire_res", "cold_res", "lightning_res", "chaos_res", "total_ele_res"]
 _ATTR = ["str", "dex", "int"]
@@ -74,7 +118,7 @@ class SlotDef:
     group: str = "Armour & jewellery"
 
 
-_W = ("proj_levels", "added_fire_attacks", "fire_dmg", "ignite_mag", "empty_prefix", "empty_suffix")
+_W = ("proj_levels", "added_fire_local", "ele_dmg_attacks", "fire_dmg", "ignite_mag", "empty_prefix", "empty_suffix")
 SLOTS: Dict[str, SlotDef] = {s.key: s for s in [
     SlotDef("ring", "Ring", "accessory.ring", None, tuple(_RES + _ATTR + ["mana", "all_attr", "added_fire_attacks",
                                                                           "empty_prefix", "empty_suffix"])),
@@ -111,6 +155,12 @@ SLOT_ALIASES: Dict[str, str] = {
     "xbow": "crossbow", "bow": "bow", "spear": "spear", "quarterstaff": "warstaff", "staff": "staff",
     "sceptre": "sceptre", "scepter": "sceptre", "wand": "wand", "talisman": "talisman", "jewel": "jewel",
     "mace": "onemace", "two hand mace": "twomace", "2h mace": "twomace",
+    "amu": "amulet", "necklace": "amulet", "helmets": "helmet", "cap": "helmet", "body armour": "body",
+    "bodyarmour": "body", "chest armour": "body", "chestpiece": "body", "armour piece": "body",
+    "gauntlets": "gloves", "shoes": "boots", "belts": "belt", "amulets": "amulet",
+    "two handed mace": "twomace", "2h": "twomace", "one hand mace": "onemace", "1h mace": "onemace",
+    "q staff": "warstaff", "qstaff": "warstaff", "warstaff": "warstaff", "crossbows": "crossbow", "bows": "bow",
+    "spears": "spear", "wands": "wand", "sceptres": "sceptre", "jewels": "jewel", "shield": "buckler",
 }
 
 STAT_ALIASES: Dict[str, str] = {
@@ -128,6 +178,23 @@ STAT_ALIASES: Dict[str, str] = {
     "proj levels": "proj_levels", "stun threshold": "stun_threshold", "armour": "armour_flat", "armor": "armour_flat",
     "open prefix": "empty_prefix", "open prefixes": "empty_prefix", "open suffix": "empty_suffix",
     "open suffixes": "empty_suffix", "ignite": "ignite_mag", "fire damage": "fire_dmg",
+    # synonyms (the parser normalises resist/resistance/resistances -> res and light/ltng -> lightning)
+    "health": "life", "maximum hp": "life", "max hp": "life", "flat life": "life", "lifes": "life",
+    "% life": "life_pct", "percent life": "life_pct", "increased life": "life_pct",
+    "fire res": "fire_res", "fr": "fire_res", "cold res": "cold_res", "cr": "cold_res",
+    "lightning res": "lightning_res", "lr": "lightning_res", "chaos res": "chaos_res", "chaos resist": "chaos_res",
+    "elemental res": "total_ele_res", "ele res": "total_ele_res", "total ele res": "total_ele_res",
+    "total elemental res": "total_ele_res", "res total": "total_res", "all ele res": "all_ele_res_mod",
+    "all elemental res": "all_ele_res_mod", "all res": "all_ele_res_mod",
+    "mp": "mana", "max mana": "mana", "maximum mana": "mana", "energyshield": "es", "energy": "es",
+    "attributes all": "all_attr", "all stats": "all_attr", "all attribute": "all_attr",
+    "movespeed": "move_speed", "movement": "move_speed", "move": "move_speed", "mov speed": "move_speed",
+    "castspeed": "cast_speed", "cast": "cast_speed", "proj": "proj_levels", "projectile": "proj_levels",
+    "projectile skills": "proj_levels", "projectile skill levels": "proj_levels",
+    "stun": "stun_threshold", "global armour": "armour_flat", "ar": "armour_flat",
+    "free prefix": "empty_prefix", "free prefixes": "empty_prefix", "open prefixs": "empty_prefix",
+    "free suffix": "empty_suffix", "free suffixes": "empty_suffix", "ignite magnitude": "ignite_mag",
+    "fire dmg": "fire_dmg", "added fire": "added_fire_attacks", "fire to attacks": "added_fire_attacks",
 }
 
 
@@ -136,5 +203,5 @@ def slots_for_ui() -> List[dict]:
 
 
 def stats_for_ui() -> List[dict]:
-    return [{"key": s.key, "label": s.label, "unit": s.unit, "pseudo": bool(s.pseudo_id),
+    return [{"key": s.key, "label": s.label, "short": s.short, "unit": s.unit, "pseudo": bool(s.pseudo_id),
              "explicit": bool(s.explicit_id), "note": s.note} for s in STATS.values()]

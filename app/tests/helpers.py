@@ -41,9 +41,12 @@ class TradeSite:
         self.search_responses = search_responses or [HttpResponse(200, dict(self.rl), json.dumps(
             {"id": "Q1", "result": self.ids, "total": len(self.ids)}))]
         self.calls = []
+        self.on_request = None      # hook(method, path, cancel_token): e.g. cancel mid-request
 
-    def request(self, method, path, body=None):
+    def request(self, method, path, body=None, cancel=None):
         self.calls.append((method, path, body))
+        if self.on_request:
+            self.on_request(method, path, cancel)
         if path.startswith("/api/trade2/search/"):
             return self.search_responses.pop(0) if len(self.search_responses) > 1 else self.search_responses[0]
         if path.startswith("/api/trade2/fetch/"):

@@ -1,28 +1,66 @@
-# Builds the Windows installer and publishes a GitHub Release when a version tag is pushed.
-#   python scripts/bump_version.py patch && git commit -am "Release vX.Y.Z" && git tag vX.Y.Z && git push origin main vX.Y.Z
+# Builds the Windows installer and publishes a GitHub Release.
+#
+# Normal flow (see RELEASING.md): a pull request bumps __version__ and adds a CHANGELOG.md section.
+# When it is merged into main, this workflow creates the vX.Y.Z tag and publishes the release, with
+# that CHANGELOG section as the release notes. Pushing a vX.Y.Z tag by hand still works too.
 # Installed copies of PoeGoat find the new release through the GitHub API and update themselves.
 name: release
 
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: ["app/tradefinder_app/__init__.py"]   # where __version__ lives
 
 permissions:
-  contents: write          # create the release and upload its assets
+  contents: write          # create the tag/release and upload its assets
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
+  decide:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      release: ${{ steps.pick.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Pick the tag, skip if this version is already released
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ]; then
+            tag="$REF_NAME"
+          else
+            tag="v$(python3 scripts/bump_version.py --print | tr -d '[:space:]')"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" --repo "$REPO" > /dev/null 2>&1; then
+            echo "::notice::$tag is already released; nothing to do."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 scripts/bump_version.py --check-tag "$tag"
+          python3 scripts/release_notes.py "$tag" > /dev/null
+          echo "release=true" >> "$GITHUB_OUTPUT"
+
   release:
+    needs: decide
+    if: needs.decide.outputs.release == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
     env:
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ needs.decide.outputs.tag }}
       REPO: ${{ github.repository }}
       PYTHONUTF8: "1"
     steps:
@@ -56,8 +94,14 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          SHA: ${{ github.sha }}
         run: |
           $v = "$env:TAG".TrimStart("v")
+          python scripts/release_notes.py "$env:TAG" | Out-File -FilePath notes.md -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # A pushed tag already exists; after a merge, gh creates the tag on the merged commit.
+          $where = if ("$env:REF_TYPE" -eq "tag") { @("--verify-tag") } else { @("--target", "$env:SHA") }
           gh release create "$env:TAG" "dist-installer/PoeGoat-Setup-$v.exe" "dist-installer/SHA256SUMS.txt" `
-            --repo "$env:REPO" --title "PoeGoat $v" --generate-notes --verify-tag --latest
+            --repo "$env:REPO" --title "PoeGoat $v" --notes-file notes.md --latest @where
           if ($LASTEXITCODE -ne 0) { exit 1 }

@@ -157,7 +157,7 @@ async function renderCharacter(force){
     <div class="panel"><div class="panel-head"><h2>Reference builds</h2><button class="btn btn-sm" onclick="openModal('#refs-modal')">Add reference builds (paste PoB codes)</button></div><div class="refs-list">${refs}</div></div>
   </div>`;
   $$('[data-action^="settings:"]', el).forEach(a => a.onclick = e => { e.preventDefault(); go('settings'); setTimeout(() => focusSetting(a.dataset.action.split(':')[1]), 50); });
-  $$('[data-find]', el).forEach(b => b.onclick = () => { go('trade'); setSlot(slotKey(b.dataset.find)); });
+  $$('[data-find]', el).forEach(b => b.onclick = async () => { go('trade'); await waitTrade(); pickChipByScorer(b.dataset.find); });
   $$('[data-delref]', el).forEach(b => b.onclick = async () => { try { S.character = await backend.call('remove_reference', {name: b.dataset.delref}); renderCharacter(); toast('Reference removed', b.dataset.delref, 'ok', 3000); } catch (e) { toast('Could not remove', e.message, 'error'); } });
 }
 function focusSetting(id){ const x = $('#' + id); if (!x) return; x.scrollIntoView({block: 'center'}); x.focus(); x.closest('.field')?.classList.add('flash'); setTimeout(() => x.closest('.field')?.classList.remove('flash'), 1600); }
@@ -173,145 +173,346 @@ function statRow(s, withRefs = true){
   return `<tr><td>${esc(s.label)}</td><td class="${cls}">${val}</td>${withRefs ? `<td>${bench}</td><td class="bar">${bar}</td>` : ''}</tr>`;
 }
 
-/* ---------------------------------------------------------------- trade finder */
-const PRESETS = {ring: ['life', 'chaos_res'], amulet: ['life', 'chaos_res'], belt: ['life', 'chaos_res'], boots: ['move_speed', 'life'], helmet: ['life'], body: ['life'], gloves: ['life']};
-const SLOT_MAP = {'Ring 1': 'ring', 'Ring 2': 'ring', 'Amulet': 'amulet', 'Belt': 'belt', 'Helmet': 'helmet', 'Body Armour': 'body', 'Gloves': 'gloves', 'Boots': 'boots', 'Weapon 1': 'crossbow', 'Weapon 1 Swap': 'crossbow'};
+/* ---------------------------------------------------------------- trade finder
+   Start from the build: slot chips (badges from the scorer) prefill stat chips with a one-line "why".
+   Searches run only on Enter / "Find upgrades"; the same button cancels. Esc cancels too. */
+const SLOT_MAP = {'Ring 1': 'ring1', 'Ring 2': 'ring2', 'Amulet': 'amulet', 'Belt': 'belt', 'Helmet': 'helmet', 'Body Armour': 'body', 'Gloves': 'gloves', 'Boots': 'boots', 'Weapon 1': 'weapon', 'Weapon 1 Swap': 'weapon', 'Weapon 2': 'offhand'};
 const slotKey = s => SLOT_MAP[s];
+const T = {picker: null, chip: null, stats: [], job: null, running: false, results: null, lastJob: null, sort: 'score',
+  hideFail: false, onlyUp: false, recent: [], budget: null, userScrolled: false, autoMore: false, parseTimer: null, budgetTimer: null};
 let tradeInit = false;
-function renderTradeIfNeeded(){ if (!tradeInit) initTrade(); }
-function initTrade(){
+function renderTradeIfNeeded(){ if (!tradeInit) T.ready = initTrade(); else { refreshBudget(); loadRecent(); } }
+const waitTrade = () => T.ready || Promise.resolve();
+const statDef = k => S.state.stats.find(s => s.key === k) || {key: k, label: k, short: k, unit: ''};
+const slotDef = () => S.state.slots.find(s => s.key === $('#f-slot').value) || S.state.slots[0];
+const chipDef = k => ((T.picker && T.picker.chips) || []).find(c => c.key === k);
+
+async function initTrade(){
   tradeInit = true;
   const sel = $('#f-slot'); const groups = {};
   S.state.slots.forEach(s => (groups[s.group] = groups[s.group] || []).push(s));
   sel.innerHTML = Object.entries(groups).map(([g, list]) => `<optgroup label="${esc(g)}">${list.map(s => `<option value="${s.key}">${esc(s.label)}</option>`).join('')}</optgroup>`).join('');
-  sel.onchange = () => setSlot(sel.value, true);
-  $('#f-allstats').onchange = () => renderStatList(currentWants());
+  sel.onchange = () => { T.chip = null; const keep = slotDef().stats; T.stats = T.stats.filter(x => keep.includes(x.key) || x.min != null); renderForm(); };
   $('#f-match').onchange = () => { $('#f-count').hidden = $('#f-match').value !== 'count'; };
-  $('#trade-form').onsubmit = e => { e.preventDefault(); startSearch(); };
-  $('#btn-parse').onclick = parseText;
-  $('#req-text').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); parseText(); } });
-  $('#btn-copylink').onclick = async () => { try { const p = await backend.call('preview_query', {request: readForm()}); copy(p.link, 'Search link copied'); } catch (e) { toast('Check the form', e.message, 'error'); } };
+  $('#trade-form').onsubmit = e => { e.preventDefault(); T.running ? cancelSearch() : startSearch(); };
+  $('#btn-cancel').onclick = () => cancelSearch();
+  $('#req-text').addEventListener('input', () => { clearTimeout(T.parseTimer); T.parseTimer = setTimeout(() => parseText(false), 450); });
+  $('#req-text').addEventListener('keydown', async e => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(T.parseTimer); if (await parseText(true)) startSearch(); } });
+  ['#f-price', '#f-currency'].forEach(s => $(s).addEventListener('input', budgetConv));
+  ['#f-rarity', '#f-ilvl', '#f-instant', '#f-reqlvl', '#f-corrupt', '#f-explicit', '#f-openpre', '#f-opensuf'].forEach(s => $(s).addEventListener('change', moreSummary));
+  $('#btn-copylink').onclick = async () => { try { const p = await backend.call('preview_query', {request: readForm()}); copy(p.link, 'Trade link copied'); } catch (e) { toast('Check the form', e.message, 'error'); } };
   $('#btn-opensearch').onclick = async () => { try { const p = await backend.call('preview_query', {request: readForm()}); toast(await backend.call('open_link', {url: p.link}), '', 'ok', 3000); } catch (e) { toast('Check the form', e.message, 'error'); } };
+  wireTypeahead();
+  $('#content').addEventListener('wheel', () => { T.userScrolled = true; }, {passive: true});
+  $('#content').addEventListener('keydown', e => { if (['PageDown', 'ArrowDown', 'End', ' '].includes(e.key)) T.userScrolled = true; });
+  try { T.picker = await backend.call('slot_picker'); } catch (_) { T.picker = {chips: []}; }
+  renderSlotChips();
   const last = S.state.settings.last_request;
-  if (last) applyRequest(last); else { setSlot('ring', true); $('#f-count').hidden = true; }
-  if (!S.results) renderResults();
-  loadPlan();
+  if (last) applyRequest(last);
+  else { const c = (T.picker.chips || []).find(c => c.badge && !c.disabled) || chipDef('ring1'); if (c) pickChip(c.key, true); else { $('#f-slot').value = 'ring'; renderForm(); } }
+  budgetConv(); moreSummary();
+  if (!T.results) renderResults();
+  loadPlan(); loadRecent(); refreshBudget();
+  clearInterval(T.budgetTimer); T.budgetTimer = setInterval(() => { if (S.page === 'trade' && !T.running) refreshBudget(); }, 4000);
 }
-function setSlot(key, usePreset){ $('#f-slot').value = key; const wants = usePreset ? (PRESETS[key] || []).map(k => ({key: k, min: null})) : currentWants(); renderStatList(wants); }
-function slotDef(){ return S.state.slots.find(s => s.key === $('#f-slot').value) || S.state.slots[0]; }
-function renderStatList(wants){
-  const all = $('#f-allstats').checked, slot = slotDef();
-  const keys = all ? S.state.stats.map(s => s.key) : Array.from(new Set([...slot.stats, ...wants.map(w => w.key)]));
-  const byKey = Object.fromEntries(S.state.stats.map(s => [s.key, s])), on = Object.fromEntries(wants.map(w => [w.key, w]));
-  $('#stat-list').innerHTML = keys.filter(k => byKey[k]).map(k => { const s = byKey[k], w = on[k];
-    return `<div class="stat-row ${w ? 'on' : ''}"><input type="checkbox" id="st-${k}" data-key="${k}" ${w ? 'checked' : ''}>
-      <label for="st-${k}" title="${esc(s.note || s.label)}">${esc(s.label)}${s.unit ? ` <span class="dim">(${s.unit})</span>` : ''}</label>
-      <input type="number" min="0" step="any" placeholder="min" data-min="${k}" value="${w && w.min != null ? w.min : ''}" aria-label="${esc(s.label)} minimum"></div>`; }).join('');
-  $$('#stat-list .stat-row').forEach(row => { const cb = row.querySelector('input[type=checkbox]'), num = row.querySelector('input[type=number]');
-    cb.onchange = () => row.classList.toggle('on', cb.checked);
-    num.oninput = () => { if (num.value !== '' && !cb.checked) { cb.checked = true; row.classList.add('on'); } }; });
+
+/* ------------------------------ slot chips */
+function renderSlotChips(){
+  const p = T.picker || {chips: []}, box = $('#slot-chips');
+  if (!p.chips.length) { box.innerHTML = `<div class="muted" style="font-size:13px">${p.has_build === false ? 'Paste your PoB code (Sync character) to get slot suggestions.' : 'No build data.'}</div>`; return; }
+  box.innerHTML = p.chips.map(c => `<button type="button" role="radio" aria-checked="${T.chip === c.key}" class="slot-chip${T.chip === c.key ? ' on' : ''}" data-chip="${c.key}" ${c.disabled ? 'aria-disabled="true"' : ''}
+      title="${esc(c.disabled || ((c.current ? 'Now: ' + c.current : 'Empty slot') + (c.badge ? '\n' + c.badge.title : '')))}">${esc(c.label)}${c.badge ? `<i class="badge b-${c.badge.kind}">${esc(c.badge.text)}</i>` : ''}</button>`).join('');
+  $$('[data-chip]', box).forEach(b => b.onclick = () => pickChip(b.dataset.chip));
+  const bl = (p.blockers || []);
+  $('#slot-blockers').innerHTML = bl.length ? `<span class="tag tag-bad" title="${esc(bl.join('\n'))}">${bl.length} blocker${bl.length > 1 ? 's' : ''}</span>` : '';
 }
-function currentWants(){ return $$('#stat-list input[type=checkbox]:checked').map(cb => ({key: cb.dataset.key, min: ($(`[data-min="${cb.dataset.key}"]`).value || null)})); }
+function pickChip(key, quiet){
+  const c = chipDef(key); if (!c) return;
+  if (c.disabled) { if (!quiet) toast(c.label, c.disabled, 'info', 4000); return; }
+  T.chip = key; $('#f-slot').value = c.trade_slot;
+  const why = c.why || {};
+  T.stats = ((c.request && c.request.stats) || []).map(s => ({...s, why: why[s.key] || ''}));
+  $('#f-match').value = 'all'; $('#f-count').hidden = true;
+  renderForm();
+}
+function pickChipByScorer(slot){ const k = slotKey(slot); if (k) pickChip(k); }
+
+/* ------------------------------ stat chips */
+function renderForm(){
+  renderSlotChips();
+  const c = chipDef(T.chip);
+  $('#slot-current').textContent = c ? (c.current ? `now: ${c.current}` : 'empty slot') : '';
+  const box = $('#stat-chips');
+  box.innerHTML = T.stats.map((s, i) => { const d = statDef(s.key);
+    return `<span class="stat-chip${s.optional ? ' nice' : ''}" title="${esc(s.why || d.label)}${s.optional ? '\nNice to have: listings need at least one of the dashed stats' : ''}">
+      <span class="sc-label">${esc(d.short || d.label)}</span><span class="sc-op">≥</span><input type="number" min="0" step="any" value="${s.min ?? ''}" placeholder="any" data-i="${i}" aria-label="${esc(d.label)} minimum">${d.unit ? `<span class="sc-unit">${esc(d.unit)}</span>` : ''}
+      <button type="button" class="sc-nice" data-nice="${i}" title="${s.optional ? 'Nice to have (click to require)' : 'Required (click to make it nice-to-have)'}">${s.optional ? 'nice' : 'need'}</button>
+      <button type="button" class="sc-x" data-x="${i}" aria-label="Remove ${esc(d.label)}">×</button></span>`; }).join('') || '<span class="dim" style="font-size:13px">No stats: the search ranks the whole slot by build fit.</span>';
+  $$('input[data-i]', box).forEach(inp => inp.oninput = () => { const s = T.stats[+inp.dataset.i]; s.min = inp.value === '' ? null : Number(inp.value); });
+  $$('[data-x]', box).forEach(b => b.onclick = () => { T.stats.splice(+b.dataset.x, 1); renderForm(); $('#add-stat').focus(); });
+  $$('[data-nice]', box).forEach(b => b.onclick = () => { const s = T.stats[+b.dataset.nice]; s.optional = !s.optional; renderForm(); });
+  const whys = T.stats.filter(s => s.why);
+  $('#why-list').innerHTML = whys.map(s => `<li title="${esc(s.why)}"><b>${esc(statDef(s.key).short)}${s.min != null ? ' ≥ ' + fmt(s.min) : ''}</b> ${esc(s.why)}</li>`).join('');
+}
+function wireTypeahead(){
+  const inp = $('#add-stat'), list = $('#add-stat-list'); let idx = 0, items = [];
+  const show = () => {
+    const q = inp.value.trim().toLowerCase(), have = new Set(T.stats.map(s => s.key)), common = slotDef().stats;
+    const pool = S.state.stats.filter(s => !have.has(s.key));
+    items = q ? pool.filter(s => (s.label + ' ' + (s.short || '') + ' ' + s.key.replace(/_/g, ' ')).toLowerCase().includes(q))
+                   .sort((a, b) => (common.includes(b.key) - common.includes(a.key)))
+              : pool.filter(s => common.includes(s.key));
+    items = items.slice(0, 9); idx = 0;
+    list.innerHTML = items.map((s, i) => `<li role="option" id="ta-${i}" data-k="${s.key}" class="${i === idx ? 'on' : ''}">${esc(s.label)}${common.includes(s.key) ? '<span class="dim"> · common here</span>' : ''}</li>`).join('')
+      || '<li class="dim" aria-disabled="true">No match</li>';
+    list.hidden = false; inp.setAttribute('aria-expanded', 'true');
+    $$('li[data-k]', list).forEach(li => li.onmousedown = e => { e.preventDefault(); add(li.dataset.k); });
+  };
+  const hide = () => { list.hidden = true; inp.setAttribute('aria-expanded', 'false'); };
+  const add = k => { T.stats.push({key: k, min: null, optional: false}); inp.value = ''; hide(); renderForm();
+    const last = $$('#stat-chips input[data-i]').pop(); if (last) last.focus(); };
+  inp.onfocus = show; inp.oninput = show; inp.onblur = () => setTimeout(hide, 120);
+  inp.onkeydown = e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!items.length) return; idx = (idx + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
+      $$('li', list).forEach((li, i) => li.classList.toggle('on', i === idx)); inp.setAttribute('aria-activedescendant', 'ta-' + idx); }
+    else if (e.key === 'Enter') { if (inp.value.trim() || !list.hidden) { e.preventDefault(); if (items[idx]) add(items[idx].key); } }
+    else if (e.key === 'Escape') { e.stopPropagation(); hide(); }
+  };
+}
+
+/* ------------------------------ form <-> request */
 function readForm(){
-  const lvl = S.character && S.character.level;
-  return { slot: $('#f-slot').value, rarity: $('#f-rarity').value, stats: currentWants().map(w => ({key: w.key, min: w.min === null ? null : Number(w.min)})),
+  const lvl = S.character && S.character.level || (T.picker && T.picker.level);
+  const c = chipDef(T.chip), stats = T.stats.map(s => ({key: s.key, min: s.min == null || s.min === '' ? null : Number(s.min), optional: !!s.optional}));
+  if ($('#f-openpre').checked && !stats.some(s => s.key === 'empty_prefix')) stats.push({key: 'empty_prefix', min: 1, optional: false});
+  if ($('#f-opensuf').checked && !stats.some(s => s.key === 'empty_suffix')) stats.push({key: 'empty_suffix', min: 1, optional: false});
+  return { slot: $('#f-slot').value, target_slot: c && c.trade_slot === $('#f-slot').value ? c.scorer_slot : null, rarity: $('#f-rarity').value, stats,
     max_price: $('#f-price').value || null, currency: $('#f-currency').value || null, instant_only: $('#f-instant').checked,
     exclude_corrupted: $('#f-corrupt').checked, explicit_only: $('#f-explicit').checked, match: $('#f-match').value,
-    count_min: Number($('#f-count').value || 1), max_req_level: $('#f-reqlvl').checked && lvl ? lvl : null };
+    count_min: Number($('#f-count').value || 1), max_req_level: $('#f-reqlvl').checked && lvl ? lvl : null,
+    min_item_level: $('#f-ilvl').value || null, keep_caps: $('#f-keepcaps').checked };
 }
-function applyRequest(r){
-  $('#f-slot').value = r.slot; $('#f-rarity').value = r.rarity || 'nonunique'; $('#f-price').value = r.max_price ?? '';
+function applyRequest(r, keepWhy = true){
+  const old = Object.fromEntries(T.stats.map(s => [s.key, s]));
+  $('#f-slot').value = r.slot || 'ring'; $('#f-rarity').value = r.rarity || 'nonunique'; $('#f-price').value = r.max_price ?? '';
   $('#f-currency').value = r.currency || ''; $('#f-instant').checked = r.instant_only !== false; $('#f-corrupt').checked = !!r.exclude_corrupted;
   $('#f-explicit').checked = !!r.explicit_only; $('#f-match').value = r.match || 'all'; $('#f-count').value = r.count_min || 2; $('#f-count').hidden = $('#f-match').value !== 'count';
-  renderStatList((r.stats || []).map(s => ({key: s.key, min: s.min})));
+  $('#f-ilvl').value = r.min_item_level || ''; if (r.keep_caps != null) $('#f-keepcaps').checked = !!r.keep_caps;
+  const st = r.stats || [];
+  $('#f-openpre').checked = st.some(s => s.key === 'empty_prefix' && s.min === 1); $('#f-opensuf').checked = st.some(s => s.key === 'empty_suffix' && s.min === 1);
+  T.stats = st.filter(s => !((s.key === 'empty_prefix' || s.key === 'empty_suffix') && s.min === 1))
+    .map(s => ({key: s.key, min: s.min ?? null, optional: !!s.optional,
+      why: keepWhy ? (s.why || (old[s.key] && old[s.key].min === (s.min ?? null) ? old[s.key].why : '') || '') : ''}));
+  const target = r.target_slot && slotKey(r.target_slot);
+  const byTrade = ((T.picker && T.picker.chips) || []).filter(c => c.trade_slot === r.slot && !c.disabled);
+  T.chip = target || (byTrade.length === 1 ? byTrade[0].key : null);
+  renderForm(); budgetConv(); moreSummary();
 }
-async function parseText(){
-  const text = $('#req-text').value.trim(); if (!text) return;
-  try { const r = await backend.call('parse_request', {text, base: readForm()}); applyRequest(r.request); $('#parse-notes').textContent = r.notes.join(' '); }
-  catch (e) { toast('Could not read that', e.message, 'error'); }
+async function parseText(fromEnter){
+  const text = $('#req-text').value.trim(); if (!text) { $('#parse-notes').textContent = ''; return fromEnter; }
+  try { const r = await backend.call('parse_request', {text, base: readForm()}); applyRequest(r.request, false);
+    const st = r.request.stats.map(s => statDef(s.key).short + (s.min != null ? ' ' + s.min + '+' : '')).join(', ');
+    const price = r.request.max_price != null ? ` · ≤ ${r.request.max_price} ${({divine: 'div', chaos: 'chaos', exalted: 'ex only'})[r.request.currency] || 'ex'}` : '';
+    $('#parse-notes').innerHTML = `<span class="ok-mark">✓</span> ${esc(slotDef().label)}${r.request.target_slot ? ' (' + esc(r.request.target_slot) + ')' : ''}: ${esc(st || 'any stats')}${esc(price)}${r.notes.length ? ` <span class="dim">· ${esc(r.notes.join(' '))}</span>` : ''}${fromEnter ? '' : ' <span class="dim">· Enter to search</span>'}`;
+    return true; }
+  catch (e) { $('#parse-notes').textContent = e.message; return false; }
 }
+function budgetConv(){
+  const v = parseFloat($('#f-price').value), cur = $('#f-currency').value, r = S.state.rates || {};
+  let t = '';
+  if (v > 0 && r.divine) {
+    const ex = cur === 'divine' ? v * r.divine : cur === 'chaos' ? v * (r.chaos || 0) : v;
+    t = cur === 'divine' ? `≈ ${fmt(ex)} ex` : ex >= r.divine * 0.5 ? `≈ ${fmt(ex / r.divine, 1)} div` : (cur === 'chaos' ? `≈ ${fmt(ex, 1)} ex` : '');
+  }
+  $('#budget-conv').textContent = t;
+}
+function moreSummary(){
+  const on = [$('#f-rarity').value !== 'nonunique' && $('#f-rarity').selectedOptions[0].textContent, $('#f-ilvl').value && `ilvl ${$('#f-ilvl').value}+`,
+    !$('#f-instant').checked && 'not only instant', !$('#f-reqlvl').checked && 'any level', $('#f-corrupt').checked && 'not corrupted',
+    $('#f-explicit').checked && 'explicit only', $('#f-openpre').checked && 'open prefix', $('#f-opensuf').checked && 'open suffix'].filter(Boolean);
+  $('#more-summary').textContent = on.length ? '· ' + on.join(', ') : '· instant buyout, wearable at your level';
+}
+
+/* ------------------------------ search, cancel, load more */
 async function startSearch(){
   const req = readForm();
-  if (!req.stats.length && !confirm('No stats ticked: search the whole slot by price?')) return;
   let r; try { r = await backend.call('start_search', {request: req}); } catch (e) { toast('Check the form', e.message, 'error'); return; }
-  S.job = r.job_id; S.open.clear(); $('#btn-search').disabled = true;
-  $('#search-status').hidden = false; $('#search-status').classList.remove('wait'); $('#search-status-text').textContent = 'Starting…';
-  $('#results').innerHTML = '<div class="result-list">' + '<div class="skeleton"></div>'.repeat(4) + '</div>';
+  T.job = T.lastJob = r.job_id; T.autoMore = false; S.open.clear(); setRunning(true, 'Starting…');
+  if (!T.results || T.results._job !== r.job_id) $('#results').innerHTML = '<div class="result-list">' + '<div class="skeleton"></div>'.repeat(4) + '</div>';
   pollJob();
 }
+async function loadMore(){
+  if (T.running || !T.lastJob) return;
+  try { await backend.call('load_more', {job_id: T.lastJob}); } catch (e) { toast('Could not load more', e.message, 'warn'); return; }
+  T.job = T.lastJob; setRunning(true, 'Loading more…'); pollJob();
+}
+async function cancelSearch(){
+  if (!T.job) return;
+  const id = T.job; T.job = null;
+  let st; try { st = await backend.call('cancel_search', {job_id: id}); } catch (_) { st = {state: 'cancelled', message: 'Search cancelled'}; }
+  finishJob(st);
+}
+function setRunning(on, msg){
+  T.running = on;
+  const b = $('#btn-search'); b.classList.toggle('btn-gold', !on); b.classList.toggle('btn-stop', on);
+  b.querySelector('span').textContent = on ? 'Cancel' : 'Find upgrades'; b.querySelector('kbd').textContent = on ? 'Esc' : 'Enter';
+  b.title = on ? 'Stop this search (Esc)' : 'Search the trade site and score every listing against your build (Enter)';
+  $('#search-status').hidden = !on; if (on) { $('#search-status-text').textContent = msg || ''; $('#search-countdown').hidden = true; $('#search-status').classList.remove('wait'); }
+}
 async function pollJob(){
-  if (!S.job) return;
-  let j; try { j = await backend.call('job_status', {job_id: S.job}); } catch (e) { j = {state: 'error', error: e.message}; }
-  const bar = $('#search-status');
+  if (!T.job) return;
+  const id = T.job;
+  let j; try { j = await backend.call('job_status', {job_id: id}); } catch (e) { j = {state: 'error', error: e.message}; }
+  if (T.job !== id) return;                                   // cancelled or replaced meanwhile
+  if (j.budget) showBudget(j.budget);
   if (j.state === 'running') {
-    $('#search-status-text').textContent = j.message; const waiting = j.wait_s != null && /rate limit/i.test(j.message);
-    bar.classList.toggle('wait', waiting);
-    if (waiting) toast('Rate limited', `Waiting ${Math.ceil(j.wait_s)}s before the next request. The trade site sets this pace.`, 'warn', 6000, 'ratelimit');
-    setTimeout(pollJob, 400); return;
+    const waiting = j.wait_s != null && j.wait_s >= 1, bar = $('#search-status'), cd = $('#search-countdown');
+    $('#search-status-text').textContent = waiting ? j.message.replace(/,? (?:waiting|in) \d+s$/, '') : j.message;   // the pill shows the countdown
+    bar.classList.toggle('wait', waiting && ['retry', 'penalty'].includes(j.wait_reason));
+    cd.hidden = !waiting; if (waiting) cd.textContent = `${Math.ceil(j.wait_s)}s`;
+    if (j.result && j.result.rows && j.result.rows.length && (!T.results || T.results.fetched < j.result.fetched)) { T.results = {...j.result, _job: id}; renderResults(); }
+    setTimeout(pollJob, 300); return;
   }
-  S.job = null; bar.hidden = true; $('#btn-search').disabled = false;
-  const rl = $('#toasts [data-key="ratelimit"]'); if (rl) setTimeout(() => rl.remove(), 2500);
+  T.job = null; finishJob(j);
+}
+function finishJob(j){
+  setRunning(false);
+  if (j.budget) showBudget(j.budget);
   if (j.state === 'error') { renderSearchError(j); return; }
-  S.results = j.result; renderResults();
-  toast(`${j.result.shown} listings scored`, j.result.cached ? 'From the last minute, no new requests made' : `${j.result.total} matches on the trade site`, 'ok', 3500);
+  if (j.state === 'cancelled') {
+    T.results = j.result ? {...j.result, cancelled: true, _job: j.id} : {cancelled: true, rows: [], none: true, _job: j.id};
+    renderResults(); return;
+  }
+  if (j.state === 'done' && j.result) {
+    T.results = {...j.result, _job: j.id}; renderResults(); loadRecent();
+    if (j.result.caps_added && j.result.caps_added.length) toast('Kept your res capped', 'Added ' + j.result.caps_added.map(a => a.label).join(', '), 'info', 4000);
+  }
+}
+async function refreshBudget(){ try { showBudget(await backend.call('trade_budget')); } catch (_) {} }
+function showBudget(b){
+  T.budget = b;
+  const lvl = b.level || 'ok', txt = b.text || '';
+  const html = `<span class="meter m-${lvl}" title="Trade-site limits, tracked from its rate-limit headers. PoeGoat stays under 80% of every window.${b.queued ? `\n${b.queued} request(s) queued` : ''}"><i></i><i></i><i></i></span>${esc(txt)}`;
+  $('#status-budget').innerHTML = html; const bp = $('#budget-pill'); if (bp) bp.innerHTML = html;
 }
 function renderSearchError(j){
   const hints = {cloudflare: 'Switch to the sign-in window, finish the Cloudflare check, then search again.', auth: 'Open the sign-in window and sign in to pathofexile.com.',
-    transport: 'Make sure the sign-in window is open on www.pathofexile.com.', rate_limit: 'Wait a few minutes. The app stops after repeated rate-limit errors to protect your account.',
-    query: 'Untick a few stats or check the league in Settings.'};
-  $('#results').innerHTML = errorCard('Search failed', j.error, hints[j.error_kind] || '', j.error_kind === 'auth' || j.error_kind === 'transport' || j.error_kind === 'cloudflare');
+    transport: 'Make sure the sign-in window is open on www.pathofexile.com.', rate_limit: 'PoeGoat paused to protect your account. Wait for the pause to end; your last results are cached.',
+    query: 'Remove a stat or check the league in Settings.', input: 'Check the form.'};
+  T.results = null;
+  $('#results').innerHTML = errorCard('Search failed', j.error, hints[j.error_kind] || 'Try again in a moment.', j.error_kind === 'auth' || j.error_kind === 'transport' || j.error_kind === 'cloudflare');
 }
 function errorCard(title, msg, hint = '', signinBtn = false){
   return `<div class="error-card"><h3>${esc(title)}</h3><div>${esc(msg)}</div>${hint ? `<div class="fine" style="color:var(--muted)">${esc(hint)}</div>` : ''}
     ${signinBtn ? '<div style="margin-top:10px"><button class="btn btn-sm" onclick="openSignin()">Open sign-in window</button></div>' : ''}</div>`;
 }
+
+/* ------------------------------ results */
 function scoreClass(s){ if (s == null) return 's-none'; if (s < 3.5) return 's-bad'; if (s < 4.75) return 's-low'; if (s < 5.75) return 's-mid'; if (s < 7) return 's-good'; return 's-great'; }
 const VERDICT_SHORT = {'clear upgrade': 'UPGRADE+', 'upgrade': 'UPGRADE', 'sidegrade': 'SIDE', 'downgrade': 'WORSE', 'hard fail': 'FAIL'};
+function sortedRows(r){
+  let rows = r.rows.slice();
+  if (T.hideFail) rows = rows.filter(x => x.caps !== 'fail' && !(x.filter_mismatch || []).length);
+  if (T.onlyUp) rows = rows.filter(x => x.score != null && x.score > 5);
+  const px = x => x.price_ex == null ? Infinity : x.price_ex;
+  if (T.sort === 'price') rows.sort((a, b) => px(a) - px(b) || (b.score || 0) - (a.score || 0));
+  else if (T.sort === 'value') rows.sort((a, b) => ((b.score || 0) / Math.max(px(b), 0.5)) - ((a.score || 0) / Math.max(px(a), 0.5)));
+  return rows;
+}
 function renderResults(){
-  const box = $('#results'), r = S.results;
+  const box = $('#results'), r = T.results;
   if (!r) { box.innerHTML = `<div class="empty"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><h3>Find an upgrade</h3>
-    <p>Pick a slot and the stats you need, set a budget, then <b>Search &amp; score</b>.<br>Every listing gets a 0–10 score against your build, with the reasons spelled out.</p></div>`; return; }
-  if (!r.rows.length) { box.innerHTML = `<div class="empty"><h3>No listings matched</h3><p>Lower some minimums, raise the budget, or untick "instant buyout only".</p></div>`; return; }
-  const rows = r.rows.map(row => resultRow(row)).join('');
-  box.innerHTML = `<div class="results-head"><h2>${r.shown} best of ${fmt(r.total)} listings</h2><div class="meta">${r.cached ? 'cached · ' : ''}${r.over_budget_dropped ? `${r.over_budget_dropped} over budget hidden · ` : ''}${r.filter_mismatches ? `${r.filter_mismatches} not matching your stats, listed last · ` : ''}${r.unreadable ? `${r.unreadable} couldn't be read (not scored) · ` : ''}ranked by build fit, then price${r.build_loaded ? '' : ' · <b>no build loaded</b>'}</div></div><div class="result-list">${rows}</div>`;
+    <p>1. Pick a slot under <b>Start from your build</b>: the stats it needs are filled in, with why.<br>2. Adjust the chips and set a budget.<br>3. <b>Find upgrades</b> (Enter). Every listing gets a 0–10 score against your build.</p></div>`; return; }
+  if (r.none) { box.innerHTML = `<div class="banner b-cancel"><span><b>Search cancelled.</b> Nothing was scored yet. Change the search or press <b>Find upgrades</b> to try again.</span></div>`; return; }
+  const banners = [];
+  if (r.cancelled) banners.push(`<div class="banner b-cancel"><span><b>Search cancelled.</b> Showing the ${r.shown} listing${r.shown === 1 ? '' : 's'} already scored.</span>${r.can_load_more ? '<button class="btn btn-sm" id="btn-more2">Load more</button>' : ''}</div>`);
+  if (r.cap_fix) banners.push(`<div class="banner b-bad"><span>${esc(r.cap_fix.text)}</span><button class="btn btn-sm btn-gold" id="btn-capfix">Add ${esc(r.cap_fix.stats.map(s => s.label).join(', '))} and search</button></div>`);
+  else if (r.caps_added && r.caps_added.length) banners.push(`<div class="banner b-info" title="${esc(r.caps_added.map(a => a.label + ': ' + a.why).join('\n'))}">Keeping your res capped: added <b>${esc(r.caps_added.map(a => a.label).join(', '))}</b> (vs your ${esc(r.caps_added[0].slot)}).</div>`);
+  if (!r.rows.length) {
+    const hints = (r.zero_hints || []).slice(0, 4).map(h => `<li>${esc(h)}</li>`).join('');
+    box.innerHTML = banners.join('') + `<div class="empty"><h3>${r.total ? 'Nothing within budget' : 'No listings matched'}</h3><p>${r.total ? `The site found ${fmt(r.total)}, but none within your budget. Raise the budget or switch it to "ex (any currency)".` : 'Loosen one filter at a time, most likely culprit first:'}</p>${hints ? `<ul class="hint-list">${hints}</ul>` : ''}<p class="dim">Or open the search on the trade site to browse it yourself.</p></div>`;
+    wireBanners(box); return;
+  }
+  const rows = sortedRows(r), hidden = r.rows.length - rows.length;
+  const vs = (() => { const s = new Set(r.rows.map(x => x.scored_slot).filter(Boolean)); return s.size === 1 ? ` · scored against your ${esc([...s][0])}` : ''; })();
+  const more = r.can_load_more ? `<button class="btn load-more" id="btn-more">Load ${Math.min(10, r.available - r.fetched)} more <span class="dim">(${r.fetched + 1}–${Math.min(r.fetched + 10, r.available)} of ${fmt(r.total)})</span></button><div id="more-sentinel"></div>`
+    : (r.fetched >= r.cap && r.total > r.fetched ? `<div class="fine center">Showing the cheapest ${r.fetched} of ${fmt(r.total)}. Narrow the stats, or raise <b>Results per search</b> in Settings.</div>` : '');
+  box.innerHTML = banners.join('') + `<div class="results-head"><div><h2>${r.shown} scored <span class="dim">of ${fmt(r.total)} on the site</span></h2>
+      <div class="meta">${r.cached ? '<span class="tag tag-muted" title="From the last 5 minutes: no requests made">cached</span> ' : ''}${r.over_budget_dropped ? `${r.over_budget_dropped} over budget hidden · ` : ''}${r.unreadable ? `${r.unreadable} unreadable · ` : ''}${r.build_loaded ? '' : '<b>no build loaded</b> · '}${vs.slice(3)}</div></div>
+    <div class="res-tools"><label class="sel-label">Sort <select id="r-sort" class="sel-sm"><option value="score">Score</option><option value="price">Price</option><option value="value">Score per ex</option></select></label>
+      <label class="toggle sm"><input type="checkbox" id="r-hidefail" ${T.hideFail ? 'checked' : ''}><span></span>Hide failing</label>
+      <label class="toggle sm"><input type="checkbox" id="r-onlyup" ${T.onlyUp ? 'checked' : ''}><span></span>Only upgrades (&gt; 5)</label></div></div>
+    <div class="result-list">${rows.map(resultRow).join('')}</div>
+    ${hidden ? `<div class="fine center">${hidden} hidden by filters · <a href="#" id="r-showall">show all</a></div>` : ''}${more}`;
+  $('#r-sort').value = T.sort;
+  $('#r-sort').onchange = e => { T.sort = e.target.value; renderResults(); };
+  $('#r-hidefail').onchange = e => { T.hideFail = e.target.checked; renderResults(); };
+  $('#r-onlyup').onchange = e => { T.onlyUp = e.target.checked; renderResults(); };
+  if ($('#r-showall')) $('#r-showall').onclick = e => { e.preventDefault(); T.hideFail = T.onlyUp = false; renderResults(); };
+  if ($('#btn-more')) { $('#btn-more').onclick = loadMore; watchMore(); }
+  if ($('#btn-more2')) $('#btn-more2').onclick = loadMore;
+  wireBanners(box);
   $$('.result', box).forEach(el => {
     const id = el.dataset.id;
     el.querySelector('.result-main').onclick = e => { if (e.target.closest('[data-act]')) return; toggleRow(el, id); };
-    el.querySelector('.result-main').onkeydown = e => { if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('[data-act]')) { e.preventDefault(); toggleRow(el, id); } };
+    el.querySelector('.result-main').onkeydown = e => { if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('[data-act]')) { e.preventDefault(); e.stopPropagation(); toggleRow(el, id); } };
     el.querySelectorAll('[data-act]').forEach(b => b.onclick = async e => { e.stopPropagation(); const row = r.rows.find(x => x.listing_id === id);
       if (b.dataset.act === 'open') { try { toast(await backend.call('open_link', {url: row.open_link}), 'Click Travel to Hideout there yourself.', 'ok', 3500); } catch (err) { toast('Could not open', err.message, 'error'); } }
       else if (b.dataset.act === 'plan') addToPlan(row);
       else copy(row.open_link, 'Listing link copied'); });
   });
 }
+function wireBanners(box){
+  const b = $('#btn-capfix', box); if (!b) return;
+  b.onclick = () => { const fix = T.results.cap_fix;
+    fix.stats.forEach(s => { const have = T.stats.find(x => x.key === s.key); if (have) { have.min = Math.max(have.min || 0, s.min); have.optional = false; } else T.stats.push({key: s.key, min: s.min, optional: false, why: `keeps your ${s.key.replace('_res', '')} res capped (${fix.slot})`}); });
+    renderForm(); startSearch(); };
+}
+function watchMore(){
+  const s = $('#more-sentinel'); if (!s || !window.IntersectionObserver) return;
+  const io = new IntersectionObserver(es => { if (es.some(x => x.isIntersecting) && T.userScrolled && !T.running && !T.autoMore) { T.autoMore = true; io.disconnect(); loadMore(); } }, {root: $('#content'), rootMargin: '0px 0px 120px 0px'});
+  io.observe(s);
+}
 function toggleRow(el, id){ if (S.open.has(id)) S.open.delete(id); else S.open.add(id); el.classList.toggle('open'); el.querySelector('.result-detail').hidden = !S.open.has(id); el.querySelector('.result-main').setAttribute('aria-expanded', S.open.has(id)); }
 function resultRow(x){
-  const open = S.open.has(x.listing_id), mods = x.mods.filter(m => !/\((implicit|enchant)\)$/.test(m));
+  const open = S.open.has(x.listing_id), r = S.state.rates || {};
   const price = x.price_amount != null ? `<b>${fmt(x.price_amount, 2)}</b> ${esc(x.price_currency)}` : '—';
-  const eq = x.price_ex != null && x.price_currency !== 'exalted' ? `<span class="eq">≈ ${fmt(x.price_ex, 0)} ex</span>` : '';
+  const eq = x.price_ex != null && x.price_currency !== 'exalted' ? `<span class="eq">≈ ${fmt(x.price_ex, 0)} ex</span>` : (x.price_ex != null && r.divine && x.price_ex >= r.divine * 0.5 ? `<span class="eq">≈ ${fmt(x.price_ex / r.divine, 1)} div</span>` : '');
+  const deltas = (x.deltas || []).map(d => { const neg = /^[-−]/.test(d); return `<span class="chip-delta ${neg ? 'n' : 'p'}">${esc(d.replace(/^-/, '−'))}</span>`; }).join('');
+  const caps = x.caps === 'fail' ? `<div class="caps fail">✗ ${esc(x.fails.join('; '))}</div>` : x.caps === 'ok' ? '<div class="caps ok">keeps res capped ✓</div>' : (x.score == null ? `<div class="caps">${esc(x.summary || '')}</div>` : '');
+  const mism = (x.filter_mismatch || []).length ? `<span class="tag tag-bad" title="${esc(x.filter_mismatch.join('; '))}">doesn't match filter</span>` : '';
+  const vs = x.replaces ? `<div class="vs">vs <b>${esc(x.replaces.split(':')[0])}</b>${x.replaces.includes(':') ? ' ' + esc(x.replaces.split(':').slice(1).join(':').trim()) : ''}</div>` : '';
   const reasons = x.reasons.map(t => { const m = t.match(/→\s*([+-]\d+(?:\.\d+)?)\s*$/); const d = m ? parseFloat(m[1]) : null;
     const cls = /^(FAIL:|Doesn't match filter)/.test(t) ? 'fail' : /^Fix:/.test(t) ? 'fix' : /^(Compared with|Your .* slot is empty|Note:|Not scored)/.test(t) ? 'head' : d > 0 ? 'pos' : d < 0 ? 'neg' : '';
     const text = m ? t.slice(0, m.index).trim() : t;
     return `<li class="${cls}"><span>${esc(text)}</span>${m ? `<span class="delta ${d > 0 ? 'p' : d < 0 ? 'n' : ''}">${d > 0 ? '+' : ''}${d.toFixed(2)}</span>` : ''}</li>`; }).join('');
-  const mism = (x.filter_mismatch || []).length ? `<span class="tag tag-bad" title="${esc(x.filter_mismatch.join('; '))}">doesn't match filter</span>` : '';
-  return `<div class="result ${open ? 'open' : ''} ${mism ? 'mismatch' : ''}" data-id="${esc(x.listing_id)}">
+  return `<div class="result ${open ? 'open' : ''} ${mism ? 'mismatch' : ''} ${x.caps === 'fail' ? 'failing' : ''}" data-id="${esc(x.listing_id)}">
     <div class="result-main" role="button" tabindex="0" aria-expanded="${open}">
-      <div class="rank">${x.rank}</div>
       <div class="score ${scoreClass(x.score)}" title="${esc(x.verdict || 'not scored')}"><b>${x.score == null ? '–' : x.score.toFixed(1)}</b><small>${esc(VERDICT_SHORT[x.verdict] || (x.score == null ? 'N/A' : ''))}</small></div>
-      <div style="min-width:0"><div class="item-name">${esc(x.name || x.base)} ${mism}</div><div class="item-base">${esc(x.base)}${x.ilvl ? ` · ilvl ${x.ilvl}` : ''}${x.scored_slot ? ` · vs ${esc(x.scored_slot)}` : ''}</div>
-        <div class="modline" title="${esc(mods.join('\n'))}">${esc(mods.join('  ·  '))}</div>
-        <div class="verdict ${x.fails.length ? 'fail' : ''}">${esc(x.summary)}</div></div>
+      <div class="rmain"><div class="item-name">${esc(x.name || x.base)} <span class="item-base">${esc(x.name ? x.base : '')}${x.ilvl ? ` · ilvl ${x.ilvl}` : ''}</span> ${mism}</div>
+        ${vs}${deltas ? `<div class="deltas">${deltas}</div>` : ''}${caps}</div>
       <div class="price">${price}${eq}</div>
-      <div class="row-actions"><button class="btn btn-sm" data-act="open" title="Open this listing's search on the trade site">Open on trade site</button>
-        <button class="btn btn-sm btn-ghost" data-act="plan" title="Add to the what-if plan: checks caps, attributes and Spirit together with your other planned changes">+ Plan</button>
-        <button class="icon-btn" data-act="copy" title="Copy link" aria-label="Copy link"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg></button>
+      <div class="row-actions"><button class="btn btn-sm btn-ghost" data-act="plan" title="Add to the what-if plan: checks caps, attributes and Spirit with your other planned changes">+ Plan</button>
+        <button class="btn btn-sm" data-act="open" title="Open this listing's search on the trade site">Open on trade site</button>
         <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></div>
     </div>
     <div class="result-detail" ${open ? '' : 'hidden'}>
       <div><h4 class="label" style="margin:0 0 8px">Why ${x.score == null ? 'unscored' : x.score.toFixed(1) + '/10'}</h4><ul class="reasons">${reasons}</ul></div>
       <div class="detail-side"><h4>All mods</h4><div class="modlist">${x.mods.map(m => `<span>${esc(m)}</span>`).join('')}</div>
-        <div class="seller">Seller <b>${esc(x.seller)}</b> · listed ${esc((x.indexed || '').replace('T', ' ').replace('Z', ' UTC'))}</div></div>
+        <div class="seller">Seller <b>${esc(x.seller)}</b> · listed ${esc((x.indexed || '').replace('T', ' ').replace('Z', ' UTC'))}
+        <button class="btn btn-sm btn-ghost" data-act="copy">Copy link</button></div></div>
     </div></div>`;
+}
+
+/* ------------------------------ recent searches */
+async function loadRecent(){
+  try { T.recent = await backend.call('recent_searches'); } catch (_) { T.recent = []; }
+  const box = $('#recent'); if (!box) return;
+  if (!T.recent.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<details ${T.recentOpen ? 'open' : ''}><summary class="label">Recent searches <span class="dim">${T.recent.length}</span></summary><ul>${T.recent.map((x, i) =>
+    `<li><button type="button" class="recent-item" data-recent="${i}" title="Run again${x.cached ? ' (cached: no requests)' : ''}"><span>${esc(x.label)}</span><span class="dim">${x.cached ? 'cached · ' : ''}${ago(x.at)}</span></button></li>`).join('')}</ul></details>`;
+  box.querySelector('details').ontoggle = e => { T.recentOpen = e.target.open; };
+  $$('[data-recent]', box).forEach(b => b.onclick = () => { applyRequest(T.recent[+b.dataset.recent].request); startSearch(); });
 }
 
 /* ---------------------------------------------------------------- what-if plan tray */
@@ -380,9 +581,9 @@ function wirePlan(box){
   $$('[data-plan="clear"]', box).forEach(b => b.onclick = async () => { S.plan = await backend.call('plan_clear'); renderPlan(); });
   $$('[data-plan-rm]', box).forEach(b => b.onclick = async () => { S.plan = await backend.call('plan_remove', {index: +b.dataset.planRm}); renderPlan(); });
   $$('[data-plan-open]', box).forEach(b => b.onclick = async () => { const c = S.plan.changes[+b.dataset.planOpen]; try { toast(await backend.call('open_link', {url: c.open_link}), 'Click Travel to Hideout there yourself.', 'ok', 3500); } catch (e) { toast('Could not open', e.message, 'error'); } });
-  $$('[data-fix]', box).forEach(b => b.onclick = () => { const req = JSON.parse(b.dataset.fix); applyRequest({...readForm(), ...req});
-    $('#trade-form').scrollIntoView({block: 'start'}); const st = req.stats.filter(x => x.min != null).map(x => `${x.min}+ ${x.key.replace('_', ' ')}`).join(', ');
-    toast('Search pre-filled', `${b.dataset.fixLabel}: ${st}. Check the budget, then Search & score.`, 'info', 5000); });
+  $$('[data-fix]', box).forEach(b => b.onclick = () => { const req = JSON.parse(b.dataset.fix); applyRequest({...readForm(), ...req, target_slot: b.dataset.fixLabel});
+    $('#trade-form').scrollIntoView({block: 'start'}); const st = req.stats.filter(x => x.min != null).map(x => `${x.min}+ ${statDef(x.key).short}`).join(', ');
+    toast('Search pre-filled', `${b.dataset.fixLabel}: ${st}. Check the budget, then Find upgrades.`, 'info', 5000); });
 }
 
 /* ---------------------------------------------------------------- price check */
@@ -556,7 +757,7 @@ function toolErr(e){ try { const j = JSON.parse(e); return j.message || j.error 
 function chatRow(x){
   const price = x.price_amount != null ? `<b>${fmt(x.price_amount, 2)}</b> ${esc(x.price_currency)}${x.price_ex != null && x.price_currency !== 'exalted' ? ` <span class="eq">≈ ${fmt(x.price_ex, 0)} ex</span>` : ''}` : '—';
   return `<div class="chat-row"><div class="score ${scoreClass(x.score)} score-sm" title="${esc(x.verdict || 'not scored')}"><b>${x.score == null ? '–' : x.score.toFixed(1)}</b></div>
-    <div class="cr-main"><div class="item-name">${esc(x.name || x.base)}</div><div class="verdict ${x.fails && x.fails.length ? 'fail' : ''}">${esc(x.summary)}</div></div>
+    <div class="cr-main"><div class="item-name">${esc(x.name || x.base)}</div>${x.replaces ? `<div class="vs">vs <b>${esc(x.replaces.split(':')[0])}</b> ${esc(x.replaces.split(':').slice(1).join(':').trim())}</div>` : ''}<div class="verdict ${x.fails && x.fails.length ? 'fail' : ''}">${esc(x.summary)}</div></div>
     <div class="price">${price}</div><button class="btn btn-sm" data-trade-url="${esc(x.open_link)}" title="Opens this listing's search. You click Travel to Hideout yourself.">Open on trade site</button></div>`;
 }
 function planCard(c){
@@ -584,8 +785,8 @@ function renderSettings(){
   el.innerHTML = `<div class="settings-grid">
     <div class="panel"><div class="panel-head"><h2>Trade</h2></div>
       ${f('s-league', 'League', `<div class="input-row"><input id="s-league" value="${esc(s.league)}"><button class="btn btn-ghost" id="btn-leagues" type="button">Load from site</button></div>`, 'Exactly as in the trade site address bar.')}
-      <div class="grid2">${f('s-max', 'Results per search', `<input id="s-max" type="number" min="5" max="50" value="${s.max_results}">`, 'Max 50; 30 = 3 fetch calls.')}
-      ${f('s-ttl', 'Reuse results for (s)', `<input id="s-ttl" type="number" min="0" value="${s.cache_ttl_s}">`, 'Repeat searches inside this window make no requests.')}</div>
+      <div class="grid2">${f('s-max', 'Results per search', `<input id="s-max" type="number" min="5" max="50" value="${s.max_results}">`, 'Up to this many: 10 straight away, 10 more per "Load more". Default 20, max 50.')}
+      ${f('s-ttl', 'Reuse results for (s)', `<input id="s-ttl" type="number" min="0" value="${s.cache_ttl_s}">`, 'Repeat searches, recent searches and Load more inside this window make no requests. Default 300 (5 min).')}</div>
       <div class="grid2">${f('s-open', 'Open trade links in', `<select id="s-open"><option value="browser">My default browser</option><option value="signin">The sign-in window</option></select>`)}
       ${f('s-fmt', 'Link format', `<select id="s-fmt"><option value="q">Readable (?q=)</option><option value="b64">Short (PoB style)</option></select>`)}</div></div>
     <div class="panel"><div class="panel-head"><h2>Currency rates</h2></div>
@@ -744,10 +945,14 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 /* ---------------------------------------------------------------- boot */
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') $$('.modal-backdrop').forEach(m => { if (!m.hidden) closeModal(m); });
+  if (e.key === 'Escape') {
+    const modal = $$('.modal-backdrop').find(m => !m.hidden);
+    if (modal) closeModal(modal);
+    else if (T.running && S.page === 'trade') { e.preventDefault(); cancelSearch(); }   // Esc cancels a running search
+  }
   if (e.altKey && ['1','2','3','4','5'].includes(e.key)) { e.preventDefault(); go(['character','trade','prices','claude','settings'][+e.key - 1]); }
   if (e.ctrlKey && e.key.toLowerCase() === 'r') { e.preventDefault(); openSync(); }
-  if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); go('trade'); $('#req-text').focus(); }
+  if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); go('trade'); $('#req-text').focus(); $('#req-text').select(); }
 });
 $$('.modal-backdrop').forEach(m => { m.addEventListener('click', e => { if (e.target === m || e.target.closest('[data-close]')) closeModal(m); }); });
 $('#btn-sync').onclick = openSync; $('#btn-sync-icon').onclick = openSync; $('#btn-signin').onclick = openSignin; $('#btn-signout').onclick = signOut;

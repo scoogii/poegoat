@@ -39,6 +39,7 @@ class ScoreResult:
     slot: Optional[str] = None
     price_ex: Optional[float] = None
     explain: str = ""
+    replaces: Optional[str] = None         # "Ring 2: Cataclysm Grasp (Lazuli Ring)": what it was scored against
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -207,8 +208,10 @@ class ScorerAdapter:
             explain = m.explain(res)
         except Exception:
             explain = ""
-        return ScoreResult(round(float(res.score), 1), reasons, verdict, summary, list(res.fails), list(res.fixes),
-                           res.slot, res.price_ex, explain)
+        out = ScoreResult(round(float(res.score), 1), reasons, verdict, summary, list(res.fails), list(res.fixes),
+                          res.slot, res.price_ex, explain)
+        out.replaces = f"{res.slot}: {res.old.label}" if res.old is not None else f"{res.slot} (empty)"
+        return out
 
 
 # ============================================================================
@@ -386,6 +389,97 @@ def _simulate_plan(self, profile: Any, changes: List[Dict[str, Any]]) -> Dict[st
     return self.mod.simulate_plan(profile["p"], changes, profile.get("weights"), profile.get("bench"))
 
 
+# Trade Finder slot picker: chip key, label, scorer slot
+PICKER_SLOTS = [("helmet", "Helmet", "Helmet"), ("body", "Body", "Body Armour"), ("gloves", "Gloves", "Gloves"),
+                ("boots", "Boots", "Boots"), ("belt", "Belt", "Belt"), ("amulet", "Amulet", "Amulet"),
+                ("ring1", "Ring 1", "Ring 1"), ("ring2", "Ring 2", "Ring 2"), ("weapon", "Weapon", "Weapon 1"),
+                ("offhand", "Offhand", "Weapon 2")]
+_FIXED_TRADE_SLOT = {"Helmet": "helmet", "Body Armour": "body", "Gloves": "gloves", "Boots": "boots", "Belt": "belt",
+                     "Amulet": "amulet", "Ring 1": "ring", "Ring 2": "ring"}
+_CATEGORY_TRADE_SLOT = {"Crossbow": "crossbow", "Bow": "bow", "Quarterstaff": "warstaff", "Two Hand Mace": "twomace",
+                        "One Hand Mace": "onemace", "Spear": "spear", "Sceptre": "sceptre", "Staff": "staff",
+                        "Wand": "wand", "Talisman": "talisman", "Focus": "focus", "Buckler": "buckler",
+                        "Quiver": "quiver", "Shield": "buckler"}
+TWO_HANDED = {"Crossbow", "Quarterstaff", "Two Hand Mace", "Staff", "Talisman"}
+# scorer stat key -> Trade Finder stat key (stats the Trade Finder can't search are dropped)
+_STAT_TO_TRADE = {"light_res": "lightning_res", "ele_res": "total_ele_res", "stun_flat": "stun_threshold"}
+MAX_NICE = 2          # nice-to-have chips per slot (chaos res first, then the biggest attribute gap)
+
+
+def _slot_picker(self, profile: Any, trade_stat_keys) -> List[Dict[str, Any]]:
+    """One entry per gear chip: current item, a badge, and the stats to prefill with a 'why' each."""
+    if self.mode != "internal" or not profile:
+        return []
+    m, p, bench = self.mod, profile["p"], profile.get("bench")
+    weapon = p.slots.get("Weapon 1")
+    wcat = getattr(weapon, "category", None) or m.SLOT_TO_CATEGORY.get("Weapon 1")
+    out = []
+    for key, label, sslot in PICKER_SLOTS:
+        it = p.slots.get(sslot)
+        chip: Dict[str, Any] = {"key": key, "label": label, "scorer_slot": sslot, "current": it.label if it else None,
+                                "badge": None, "disabled": None, "prefill": [], "trade_slot": _FIXED_TRADE_SLOT.get(sslot)}
+        if sslot == "Weapon 1":
+            chip["trade_slot"] = _CATEGORY_TRADE_SLOT.get(wcat or "", "crossbow")
+        elif sslot == "Weapon 2":
+            ocat = getattr(it, "category", None) if it else None
+            if ocat:
+                chip["trade_slot"] = _CATEGORY_TRADE_SLOT.get(ocat, "focus")
+            elif wcat == "Bow":
+                chip["trade_slot"] = "quiver"
+            elif wcat in TWO_HANDED:
+                chip["disabled"] = f"Your {wcat.lower()} is two-handed: there's no offhand to fill."
+            else:
+                chip["trade_slot"] = "focus"
+        if sslot in m.GEAR_SLOTS and hasattr(m, "slot_needs_detail"):
+            try:
+                lines, _q, pre = m.slot_needs_detail(p, sslot, bench)
+            except Exception as e:                       # never break the page over one slot
+                lines, pre = [f"(could not compute: {e})"], []
+            seen, nice = set(), []
+            for x in pre:
+                k = _STAT_TO_TRADE.get(x["stat"], x["stat"])
+                if k not in trade_stat_keys or k in seen:
+                    continue
+                seen.add(k)
+                e = {"key": k, "min": x["min"], "optional": x["group"] != "and", "why": x["why"]}
+                (nice if e["optional"] else chip["prefill"]).append(e)
+            nice.sort(key=lambda e: (e["key"] != "chaos_res", -(e["min"] or 0)))
+            chip["prefill"] += nice[:MAX_NICE]
+            chip["lines"] = lines
+        res_hold = [x for x in chip["prefill"] if x["key"].endswith("_res") and not x["optional"]
+                    and "no spare res" in x["why"]]
+        up = next((x for x in chip["prefill"] if x["key"] == "life" and x["why"].startswith("similar builds")), None)
+        if chip["disabled"]:
+            pass
+        elif it is None:
+            chip["badge"] = {"kind": "empty", "text": "empty", "title": "Nothing equipped here: anything helps."}
+        elif up:
+            chip["badge"] = {"kind": "up", "text": "↑", "title": up["why"][0].upper() + up["why"][1:]}
+        elif res_hold:
+            names = ", ".join(x["key"].replace("_res", "") for x in res_hold)
+            chip["badge"] = {"kind": "res", "text": "res", "title": f"Holds your {names} res cap: a replacement must "
+                                                                    "keep it (the search does)."}
+        out.append(chip)
+    return out
+
+
+def _res_needs(self, profile: Any, slot: str) -> Dict[str, Dict[str, Any]]:
+    """{trade stat key: {min, why}} of the resistances a replacement for `slot` must carry to keep every cap."""
+    if self.mode != "internal" or not profile or not hasattr(self.mod, "slot_needs_detail"):
+        return {}
+    if slot not in self.mod.GEAR_SLOTS:
+        return {}
+    _l, _q, pre = self.mod.slot_needs_detail(profile["p"], slot, profile.get("bench"))
+    out = {}
+    for x in pre:
+        k = _STAT_TO_TRADE.get(x["stat"], x["stat"])
+        if x["group"] == "and" and k in ("fire_res", "cold_res", "lightning_res"):
+            out[k] = {"min": x["min"], "why": x["why"]}
+    return out
+
+
+ScorerAdapter.res_needs = _res_needs
+ScorerAdapter.slot_picker = _slot_picker
 ScorerAdapter.simulate_plan = _simulate_plan
 ScorerAdapter.with_spirit_bonus = _with_spirit_bonus
 ScorerAdapter.configure_refs = _configure_refs

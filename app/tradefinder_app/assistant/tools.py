@@ -3,14 +3,19 @@ is_error, card for the chat UI or None). Nothing here buys, whispers or travels.
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from ..trade.query import QueryError
+from ..trade.cancel import CancelToken
+from ..trade.client import FIRST_PAGE
+from ..service import restrictive_filters
+from ..trade.query import QueryError, SearchRequest
 from ..trade.stats import SLOTS, STAT_ALIASES, STATS
 
 GEAR_SLOTS = ["Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt", "Weapon 1"]
 TRADE_SLOTS = list(SLOTS)
 TOP_N_DEFAULT, TOP_N_MAX = 5, 8
+MAX_SEARCHES = 4          # search_trade calls per question (enforced below; also stated in the system prompt)
 
 _STATS_DOC = ", ".join(sorted(STATS))
 
@@ -101,6 +106,10 @@ def build_request(q: Dict[str, Any]) -> Dict[str, Any]:
 class ToolRunner:
     def __init__(self, ctx: Any):
         self.ctx = ctx
+        self.searches = 0
+
+    def begin_question(self) -> None:
+        self.searches = 0
 
     @staticmethod
     def definitions() -> List[Dict[str, Any]]:
@@ -169,19 +178,34 @@ class ToolRunner:
                     "message": "The user is not signed in to pathofexile.com in PoeGoat. Ask them to click "
                                "'Open sign-in window' (bottom left), sign in, then ask again. You can offer "
                                "make_trade_link meanwhile."}, None
+        if self.searches >= MAX_SEARCHES:
+            return {"error": "search_budget_used",
+                    "message": f"Search budget for this question used ({MAX_SEARCHES} searches). Recommend from the "
+                               "results you already have; the user can ask a follow-up for more searches."}, None
+        self.searches += 1
         top = max(1, min(int(a.get("top_n") or TOP_N_DEFAULT), TOP_N_MAX))
         progress("Searching trade…")
-        res = self.ctx.trade.run_search(req, lambda m, w=None: progress(m))
+        # Same queue and limiter as the Trade Finder page; Stop in the chat cancels it at once.
+        stop = getattr(getattr(self.ctx, "claude", None), "_cancel", None)
+        token = CancelToken(stop) if isinstance(stop, threading.Event) else CancelToken()
+        res = self.ctx.trade.run_search(req, lambda m, w=None: progress(m), token=token,
+                                        max_results=FIRST_PAGE)
         rows = res["rows"][:top]
         out = [{"listing_id": r["listing_id"], "name": r["name"] or r["base"], "base": r["base"],
                 "score": r["score"], "verdict": r["verdict"], "summary": r["summary"],
                 "reasons": r["reasons"][:6], "price": f"{r['price_amount']} {r['price_currency']}",
                 "price_ex": None if r["price_ex"] is None else round(r["price_ex"], 1),
-                "scored_against": r["scored_slot"], "mods": r["mods"][:10], "open_link": r["open_link"]}
+                "scored_against": r["scored_slot"], "replaces": r.get("replaces"), "mods": r["mods"][:10],
+                "open_link": r["open_link"]}
                for r in rows]
         card = {"type": "listings", "title": f"{SLOTS[req['slot']].label}: {len(rows)} best of {res['total']}",
                 "rows": rows, "link": res["link"]}
-        return {"total_on_site": res["total"], "shown": len(out), "cached": res["cached"],
+        extra: Dict[str, Any] = {"searches_left": MAX_SEARCHES - self.searches}
+        if not res["total"]:
+            extra["zero_results"] = {"note": "No listing matches all filters. Loosen ONE of these (most likely "
+                                             "culprit first) or drop it, then search again.",
+                                     "most_restrictive": restrictive_filters(SearchRequest.from_dict(req))}
+        return {"total_on_site": res["total"], "shown": len(out), "cached": res["cached"], **extra,
                 "build_loaded": res["build_loaded"], "results": out,
                 "note": "Buying is the user's click: they open the listing and click Travel to Hideout themselves."}, card
 

@@ -24,7 +24,7 @@ KEY = "sk-ant-api03-TESTKEY-abcdefghijklmnop-1234"
 def demo(handler, signed_in=True, key=KEY):
     ctx = build_demo_context(Path(tempfile.mkdtemp(prefix="tf-claude-")), claude=False)
     ctx.trade.transport._429 = False
-    ctx.trade.search_limiter.sleep = ctx.trade.fetch_limiter.sleep = lambda s: None
+    ctx.trade.transport.latency = 0
     ctx.shell.signed_out = not signed_in
     fake = FakeAnthropic(handler)
     ctx.keys = MemoryKeyStore(key)
@@ -166,13 +166,73 @@ class ToolLoopTests(unittest.TestCase):
         self.assertEqual(json.loads(calls[0]["content"])["error"], "not_signed_in")
         self.assertEqual(len(ctx.trade.transport.calls), searches)       # nothing was sent to the trade site
 
-    def test_step_cap(self):
-        ctx, fake = demo(lambda body, n: turn(tools=[{"id": f"t{n}", "name": "get_build_summary", "input": {}}]))
+    def test_step_cap_ends_with_a_final_answer(self):
+        """v0.4.0 ended after the last tool card with no text. Now a last call with tools off writes the answer."""
+        def handler(body, n):
+            if body.get("tool_choice") == {"type": "none"} and "PoeGoat:" in json.dumps(body["messages"][-1]):
+                return turn("**Upgrade your helmet first**: it has the most life to gain.")
+            # even a tool_choice "none" call answers with a tool call (what the user's Opus run did)
+            return turn(tools=[{"id": f"t{n}", "name": "get_build_summary", "input": {}}])
+        ctx, fake = demo(handler)
         Api(ctx).call("chat_send", {"text": "loop forever"})
-        self.assertEqual(len(fake.requests), MAX_STEPS)
-        self.assertEqual(fake.requests[-1]["body"]["tool_choice"], {"type": "none"})
+        self.assertEqual(MAX_STEPS, 12)
+        self.assertEqual(len(fake.requests), MAX_STEPS + 1)
+        self.assertEqual(fake.requests[MAX_STEPS - 1]["body"]["tool_choice"], {"type": "none"})
         self.assertNotIn("tool_choice", fake.requests[0]["body"])
-        self.assertFalse(ctx.claude.poll()["busy"])
+        final = fake.requests[-1]["body"]
+        self.assertEqual(final["tool_choice"], {"type": "none"})
+        self.assertIn("step limit", json.dumps(final["messages"][-1]))
+        ui = ctx.claude.poll()
+        self.assertFalse(ui["busy"])
+        self.assertIn("Upgrade your helmet first", texts(ui["messages"]))
+        # history stays valid: every tool_use has its tool_result, roles alternate
+        roles = [m["role"] for m in ctx.claude.api_messages]
+        self.assertTrue(all(a != b for a, b in zip(roles, roles[1:])), roles)
+        last_assistant = ctx.claude.api_messages[-1]["content"]
+        self.assertFalse(any(b.get("type") == "tool_use" for b in last_assistant))
+
+    def test_turn_without_text_says_stopped_early(self):
+        ctx, fake = demo(lambda body, n: turn("") if n > 1 else turn(tools=[
+            {"id": "a", "name": "get_build_summary", "input": {}}]))
+        Api(ctx).call("chat_send", {"text": "what now?"})
+        parts = ctx.claude.poll()["messages"][-1]["parts"]
+        self.assertEqual(len(fake.requests), 3)                # answer was empty -> one final call, also empty
+        self.assertTrue(any(p["type"] == "note" and "stopped early" in p["text"] for p in parts))
+
+    def test_search_budget_per_question(self):
+        def handler(body, n):
+            if n <= 6:
+                return turn(tools=[{"id": f"s{n}", "name": "search_trade",
+                                    "input": {"slot": "ring", "stats": {"life": 40 + n}}}])
+            return turn("Done.")
+        ctx, fake = demo(handler)
+        self.assertIn("at most 4 search_trade calls per question", ctx.claude.system_prompt())
+        Api(ctx).call("chat_send", {"text": "find rings"})
+        results = [json.loads(r["body"]["messages"][-1]["content"][0]["content"]) for r in fake.requests[1:7]]
+        self.assertEqual([r.get("searches_left") for r in results[:4]], [3, 2, 1, 0])
+        self.assertEqual([r.get("error") for r in results[4:]], ["search_budget_used"] * 2)
+        sent = [p for m, p in ctx.trade.transport.calls if "/search/" in p]
+        self.assertEqual(len(sent), 4)                         # the 5th and 6th never reached the site
+        Api(ctx).call("chat_send", {"text": "and amulets?"})   # a new question gets a new budget
+        self.assertNotIn("search_budget_used", json.dumps(fake.requests[-1]["body"]["messages"][-1]))
+
+    def test_zero_results_names_the_restrictive_filter_and_ring_replaced(self):
+        def handler(body, n):
+            if n == 1:
+                return turn(tools=[{"id": "z", "name": "search_trade", "input": {
+                    "slot": "crossbow", "stats": {"proj_levels": 9, "added_fire_attacks": 150}, "max_price_ex": 500}}])
+            if n == 2:
+                return turn(tools=[{"id": "r", "name": "search_trade", "input": {"slot": "ring", "stats": {"life": 40}}}])
+            return turn("ok")
+        ctx, fake = demo(handler)
+        Api(ctx).call("chat_send", {"text": "weapon?"})
+        z = json.loads(fake.requests[1]["body"]["messages"][-1]["content"][0]["content"])
+        self.assertEqual(z["total_on_site"], 0)
+        hints = z["zero_results"]["most_restrictive"]
+        self.assertTrue(hints[0].startswith("+Level of all Projectile Skills ≥ 9: a rare mod"), hints)
+        self.assertIn("Adds Fire Damage (weapon, avg) ≥ 150", " ".join(hints))   # the local weapon mod
+        r = json.loads(fake.requests[2]["body"]["messages"][-1]["content"][0]["content"])
+        self.assertTrue(all(x["replaces"].startswith(("Ring 1: ", "Ring 2: ")) for x in r["results"]))
 
     def test_price_check_and_link_tools(self):
         def handler(body, n):
