@@ -73,4 +73,5 @@ def build_context(transport: Transport, data_dir: Optional[Path] = None, *, demo
     ctx.claude = ChatSession(ctx, ClaudeClient(keys.get, opener=claude_opener), keys.get)
     from .pobcompare import PobService
     ctx.pob = PobService(trade)               # starts LuaJIT only when first asked for a number
+    trade.pob_weights = ctx.pob.weapon_weights  # "Best for my build" weapon weights from PoB (falls back itself)
     return ctx

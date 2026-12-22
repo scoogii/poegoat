@@ -15,7 +15,8 @@
       rarity: 'any', ilvl_min: null, ilvl_max: null, quality_min: null, explicit_only: false,
       req_level_max: null, corrupted: 'any',
       groups: [emptyGroup()], keep_caps: true,
-      sale: 'instant', price_min: null, price_max: null, currency: '', collapse: false};
+      sale: 'instant', price_min: null, price_max: null, currency: '', collapse: false,
+      sort: 'cheapest', weights: []};          // sort 'best' = Best for my build; weights = your edits on top
   }
 
   const clone = f => JSON.parse(JSON.stringify(f));
@@ -59,7 +60,10 @@
       corrupted: f.corrupted === 'any' ? null : f.corrupted === 'yes',
       groups, stats, keep_caps: !!f.keep_caps, match: 'all',
       instant_only: f.sale !== 'any', min_price: num(f.price_min), max_price: num(f.price_max),
-      currency: f.currency || null, collapse: !!f.collapse};
+      currency: f.currency || null, collapse: !!f.collapse,
+      sort: f.sort === 'best' ? 'best' : 'cheapest',
+      weights: (f.weights || []).filter(w => num(w.weight) != null).map(w => ({key: w.key, weight: num(w.weight)})),
+      weights_auto: true};
   }
 
   /* Request dict (recent searches, quick request, Plan "Find fix", older versions' requests) -> state. */
@@ -75,6 +79,8 @@
     f.price_min = r.min_price ?? null; f.price_max = r.max_price ?? null;
     f.currency = r.currency && r.currency !== 'exalted_equivalent' ? r.currency : '';
     f.collapse = !!r.collapse; if (r.keep_caps != null) f.keep_caps = !!r.keep_caps;
+    f.sort = r.sort === 'best' ? 'best' : 'cheapest';
+    f.weights = (r.weights || []).map(w => ({key: w.key, weight: w.weight}));
     const stats = r.stats || [];
     if (r.groups && r.groups.length) {
       f.groups = r.groups.map(g => ({type: GROUP_TYPES.includes(g.type) ? g.type : 'and', min: g.type === 'count' ? (g.min ?? 1) : null, stats: []}));
@@ -96,6 +102,7 @@
     n.base_type = n.name = null; n.rarity = 'nonunique';
     n.req_level_max = level || null;
     n.groups = filled.groups;
+    n.sort = 'best'; n.weights = [];           // filled from the build: rank by what this slot needs
     return n;
   }
 
@@ -107,13 +114,19 @@
   function removeStat(f, gi, si){ const n = clone(f); n.groups[gi].stats.splice(si, 1); return n; }
   function addGroup(f, type = 'and'){ const n = clone(f); n.groups.push(emptyGroup(type)); return n; }
   function removeGroup(f, gi){ const n = clone(f); n.groups.splice(gi, 1); if (!n.groups.length) n.groups.push(emptyGroup()); return n; }
+  /* "Optimising for" edits: set one stat's weight (null = back to the build's own). */
+  function setWeight(f, key, weight){
+    const n = clone(f); n.weights = (n.weights || []).filter(w => w.key !== key);
+    const v = num(weight); if (v != null) n.weights.push({key, weight: Math.max(0, v)}); return n;
+  }
+
   function setGroupType(f, gi, type){
     const n = clone(f), g = n.groups[gi]; if (!g || !GROUP_TYPES.includes(type)) return n;
     g.type = type; g.min = type === 'count' ? Math.max(1, Math.min(g.min || 1, g.stats.length || 1)) : null; return n;
   }
 
   const TF = {GROUP_TYPES, SECTIONS, emptyFilters, emptyGroup, clear, isEmpty, sectionCounts, openSections, toRequest,
-    fromRequest, fillFromChip, addStat, removeStat, addGroup, removeGroup, setGroupType, clone};
+    fromRequest, fillFromChip, addStat, removeStat, addGroup, removeGroup, setGroupType, setWeight, clone};
   if (typeof module !== 'undefined' && module.exports) module.exports = TF;
   else root.TF = TF;
 })(typeof window !== 'undefined' ? window : globalThis);

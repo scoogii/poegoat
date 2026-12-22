@@ -21,7 +21,7 @@ from .. import paths
 from ..context import build_context
 from ..pricecheck.ninja import NinjaFetcher
 from ..scoring.adapter import ScorerAdapter
-from ..trade.match import check_listing
+from ..trade.match import check_listing, weighted_total
 from ..trade.cancel import Cancelled
 from ..trade.transport import HttpResponse
 from .api import Api
@@ -132,7 +132,9 @@ class DemoTransport:
                 return HttpResponse(429, {**self.limits.headers("search", penalty=4), "retry-after": "4"},
                                     '{"error":{"code":3,"message":"Rate limit exceeded"}}')
             ids = [i for i, l in self.by_id.items()
-                   if self._within_price(l, body) and self._matches_item(l, body) and self._matches_stats(l, body)]
+                   if self._within_price(l, body) and self._matches_item(l, body) and self._matches_stats(l, body)
+                   and self._matches_weight(l, body)]
+            ids = self._sorted(ids, body)
             return HttpResponse(200, self.limits.headers("search"),
                                 json.dumps({"id": "DemoQ1d", "result": ids, "total": len(ids) + 41 if ids else 0}))
         if path.startswith("/api/trade2/fetch/"):
@@ -173,6 +175,25 @@ class DemoTransport:
         if self.parse_lines is None or not body:
             return True
         return not check_listing(body, listing, self.parse_lines, groups=("and", "count", "not"))
+
+    def _matches_weight(self, listing, body):
+        """A weighted group's minimum total, like the site."""
+        if self.parse_lines is None or not body:
+            return True
+        for i, g in enumerate(((body.get("query") or {}).get("stats")) or []):
+            mn = (g.get("value") or {}).get("min") if g.get("type") == "weight" else None
+            if mn and (weighted_total(body, listing, self.parse_lines, i) or 0.0) < float(mn):
+                return False
+        return True
+
+    def _sorted(self, ids, body):
+        """{"statgroup.0": "desc"} = by the weighted group's total, best first (like the site). Price sorts keep
+        the file's order (the demo always fetched them that way)."""
+        sort = (body or {}).get("sort") or {}
+        if sort.get("statgroup.0") == "desc" and self.parse_lines is not None:
+            tot = {i: weighted_total(body, self.by_id[i], self.parse_lines, 0) or 0.0 for i in ids}
+            return sorted(ids, key=lambda i: -tot[i])
+        return ids
 
     RATES = {"exalted": 1.0, "divine": 150.0, "chaos": 12.5}     # same as the demo's poe.ninja data
 

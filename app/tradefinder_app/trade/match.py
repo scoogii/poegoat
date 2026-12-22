@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .modtext import mod_texts
 from .stats import STATS
+from .weights import WEIGHT_IDS, CATEGORY_IDS
 
 ParseFn = Callable[[List[str]], Dict[str, float]]
 
@@ -46,12 +47,25 @@ _FROM_SCORER: Dict[str, Callable[[Dict[str, float]], Optional[float]]] = {
     "added_fire_local": lambda s: s.get("added_fire", 0.0),
     "ele_dmg_attacks": lambda s: s.get("ele_dmg_attacks", 0.0),
     "proj_levels": lambda s: s.get("proj_levels", 0.0),
+    "phys_local": lambda s: s.get("phys_pct", 0.0),
+    "added_phys_local": lambda s: s.get("added_phys", 0.0),
+    "attack_speed_local": lambda s: s.get("attack_speed", 0.0),
+    "crit_local": lambda s: s.get("crit_chance", 0.0),
+    "grenade_proj": lambda s: s.get("grenade_proj", 0.0),
+    "grenade_twice": lambda s: s.get("grenade_twice", 0.0),
+    "grenade_cdr": lambda s: s.get("grenade_cdr", 0.0),
+    "grenade_dmg": lambda s: s.get("grenade_dmg", 0.0),
 }
 
 _ID_INDEX: Dict[str, Tuple[str, str]] = {}
 for _s in STATS.values():
     for _id, _scope in _s.all_ids():
         _ID_INDEX.setdefault(_id, (_s.key, _scope))
+# weighted-group ids ("Best for my build"): explicit ids read explicitMods, implicit ids implicitMods
+for _key, _ids in list(WEIGHT_IDS.items()) + [(k, v) for (k, _cat), v in CATEGORY_IDS.items()]:
+    for _id in _ids:
+        _ID_INDEX.setdefault(_id, (_key, _id.split(".", 1)[0]))
+_SCOPE_GROUPS = {"explicit": ("explicitMods",), "implicit": ("implicitMods",)}
 
 
 def stat_value(item: Dict[str, Any], stat_id: str, parse_lines: ParseFn,
@@ -68,7 +82,7 @@ def stat_value(item: Dict[str, Any], stat_id: str, parse_lines: ParseFn,
         return None
     cache = _cache if _cache is not None else {}
     if scope not in cache:
-        groups = ALL_MOD_GROUPS if scope == "pseudo" else ("explicitMods",)
+        groups = ALL_MOD_GROUPS if scope == "pseudo" else _SCOPE_GROUPS.get(scope, ("explicitMods",))
         lines = [m for g in groups for m in mod_texts(item.get(g))]
         cache[scope] = parse_lines(lines)
     return _FROM_SCORER[key](cache[scope])
@@ -125,3 +139,21 @@ def check_listing(query: Dict[str, Any], listing: Dict[str, Any], parse_lines: P
             if ok < need:
                 fails.append(f"only {ok} of the 'at least {need:g}' stats")
     return fails
+
+
+def weighted_total(query: Dict[str, Any], listing: Dict[str, Any], parse_lines: ParseFn, index: int = 0
+                   ) -> Optional[float]:
+    """sum(weight x value) of the weighted group at `index` (statgroup.N), like the site; None = no such group."""
+    item = listing.get("item", listing) or {}
+    q = query.get("query", query) or {}
+    groups = q.get("stats") or []
+    if not (0 <= index < len(groups)) or groups[index].get("type") != "weight":
+        return None
+    cache: Dict[str, Dict[str, float]] = {}
+    total = 0.0
+    for f in groups[index].get("filters") or []:
+        if f.get("disabled"):
+            continue
+        v = stat_value(item, f["id"], parse_lines, cache)
+        total += float((f.get("value") or {}).get("weight") or 0.0) * (v or 0.0)
+    return total

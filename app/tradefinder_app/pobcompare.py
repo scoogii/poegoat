@@ -3,7 +3,10 @@ opt-in, for weapon listings. Falls back to the approximate scorer, and says so, 
 isn't bundled, fails to start, times out or can't read an item."""
 from __future__ import annotations
 
+import html
+import re
 import threading
+import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import applog, pob
@@ -32,11 +35,45 @@ def fmt_row(r: Dict[str, Any]) -> str:
     return s
 
 
+def _avg_pair(v: float) -> Tuple[int, int]:
+    lo = max(1, int(round(v * 0.67)))
+    return lo, max(lo + 1, int(round(2 * v - lo)))
+
+
+# One mod line per weightable weapon stat (Path of Building's own wording, from PoB-PoE2 Data/ModItem.lua),
+# for a test value v (a typical roll). Used to measure what +v of the stat is worth in DPS.
+WEAPON_TEST_LINES = {
+    "phys_local": lambda v: f"{v:.0f}% increased Physical Damage",
+    "added_phys_local": lambda v: "Adds {} to {} Physical Damage".format(*_avg_pair(v)),
+    "added_fire_local": lambda v: "Adds {} to {} Fire Damage".format(*_avg_pair(v)),
+    "attack_speed_local": lambda v: f"{v:.0f}% increased Attack Speed",
+    "crit_local": lambda v: f"{v:.0f}% increased Critical Hit Chance",
+    "proj_levels": lambda v: f"+{v:.0f} to Level of all Projectile Skills",
+    "ele_dmg_attacks": lambda v: f"{v:.0f}% increased Elemental Damage with Attacks",
+    "fire_dmg": lambda v: f"{v:.0f}% increased Fire Damage",
+    "ignite_mag": lambda v: f"{v:.0f}% increased Ignite Magnitude",
+    "grenade_proj": lambda v: ("Grenade Skills Fire an additional Projectile" if round(v) <= 1
+                               else f"Grenade Skills Fire {v:.0f} additional Projectiles"),
+    "grenade_twice": lambda v: f"Grenades have {v:.0f}% chance to activate a second time",
+    "grenade_cdr": lambda v: f"{v:.0f}% increased Cooldown Recovery Rate for Grenade Skills",
+    "grenade_dmg": lambda v: f"{v:.0f}% increased Grenade Damage",
+}
+CALIBRATION_SKILLS = 2      # skills of the weapon set measured (main one first); ~0.15 s per calc
+CALIBRATION_BUDGET_S = 30.0  # give up (fall back to the scorer) if PoB is this slow
+
+
+def pob_item_text(raw: str) -> str:
+    """An item's text as saved in a PoB build (<Item> body) -> plain PoB item text (no XML children)."""
+    lines = [html.unescape(x).strip() for x in (raw or "").splitlines()]
+    return "\n".join(x for x in lines if x and not x.startswith("<"))
+
+
 class PobService:
     def __init__(self, trade: Any, engine: Optional[PobEngine] = None):
         self.trade = trade
         self.engine = engine if engine is not None else PobEngine()
         self._lock = threading.Lock()
+        self._weights_cache: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ inputs
     def status(self) -> Dict[str, Any]:
@@ -207,6 +244,59 @@ class PobService:
                                                 f"approximate numbers and don't quote DPS/EHP."}
         if skipped:
             out["not_in_pob_numbers"] = skipped
+        return out
+
+    # ------------------------------------------------------------------ weights for "best for my build"
+    def weapon_weights(self, slot: str, tests: Dict[str, float]) -> Optional[Dict[str, Any]]:
+        """What Path of Building's "Find better item" does: put +v of each stat on the weapon you have in `slot`
+        and measure the DPS change of the skills that use that weapon set. tests = {stat key: v (typical roll)}.
+
+        Returns {"pct": {key: average DPS % change for +v}, "skills": [...], "base_dps": {...}, "seconds"} or
+        None when PoB can't run (no engine, no build, empty slot, an item PoB can't read). Cached per build."""
+        m, p = self._scorer(), self._profile()
+        if m is None or p is None or not self.engine.available or m.slot_weapon_set(slot) is None:
+            return None
+        keys = sorted(k for k in tests if k in WEAPON_TEST_LINES)
+        try:
+            xml = self.build_xml()
+        except PobEngineError:
+            return None
+        ck = (self.engine.build_key(xml), slot, tuple((k, tests[k]) for k in keys))
+        if ck in self._weights_cache:
+            return self._weights_cache[ck]
+        # the weapon as it is in the PoB build (account sync may have replaced the profile's items)
+        it = m.Profile(xml).slots.get(slot)
+        base_text = pob_item_text(getattr(it, "raw", "") if it else "")
+        if not base_text or not keys:
+            return None
+        skills, ws = self.relevant_skills(slot)
+        skills = [s for s in skills if s][:CALIBRATION_SKILLS] or [None]
+        t0 = time.monotonic()
+        pct: Dict[str, List[float]] = {k: [] for k in keys}
+        base_dps: Dict[str, float] = {}
+        try:
+            with self._lock:
+                for sk in skills:
+                    b = self.engine.calc_with_item(xml, slot, base_text, sk, ws)["output"].get("CombinedDPS")
+                    if not b or b <= 0:
+                        continue
+                    base_dps[sk or "main skill"] = b
+                    for k in keys:
+                        if time.monotonic() - t0 > CALIBRATION_BUDGET_S:
+                            raise PobEngineError("Path of Building is too slow for weights right now")
+                        a = self.engine.calc_with_item(xml, slot, base_text + "\n" + WEAPON_TEST_LINES[k](tests[k]),
+                                                       sk, ws)["output"].get("CombinedDPS")
+                        if a is not None:
+                            pct[k].append((a - b) / b * 100.0)
+        except (PobEngineError, ValueError) as e:
+            applog.log.info("PoB weights fell back to the scorer: %s", e)
+            return None
+        if not base_dps:
+            return None
+        out = {"pct": {k: round(sum(v) / len(v), 3) for k, v in pct.items() if v},
+               "skills": list(base_dps), "base_dps": base_dps, "seconds": round(time.monotonic() - t0, 2),
+               "weapon_set": ws, "item": it.label}
+        self._weights_cache[ck] = out
         return out
 
     # ------------------------------------------------------------------ listings (opt-in)

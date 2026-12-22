@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from .stats import SLOT_ALIASES, SLOTS, STAT_ALIASES, STATS, resolve_stat
+from . import weights as W
 
 MAX_COMPLEXITY = 200          # trade site limit (PoB2 comment)
 COST_PER_STAT = 4             # PoB2 budget per stat filter
@@ -18,7 +20,8 @@ COST_PER_FILTER = 3           # PoB2 budget per extra (non-stat) filter
 VALID_CURRENCIES = {None, "exalted", "chaos", "divine", "aug", "transmute", "regal", "vaal", "annul",
                     "alch", "mirror", "exalted_divine"}
 RARITIES = {"any", "nonunique", "normal", "magic", "rare", "unique"}
-GROUP_TYPES = ("and", "count", "not")     # the trade site's "weighted" groups aren't supported (yet)
+GROUP_TYPES = ("and", "count", "not")     # form groups; the weighted group comes from SearchRequest.weights
+SORTS = ("cheapest", "best")              # best = weighted sum of the build's stats (Path of Building style)
 MAX_NAME = 80
 TARGET_SLOTS = {"Helmet", "Body Armour", "Gloves", "Boots", "Belt", "Amulet", "Ring 1", "Ring 2", "Weapon 1",
                 "Weapon 2"}
@@ -42,6 +45,13 @@ class StatGroup:
     """One stat filter group, like the trade site's: and / count (at least `min`) / not."""
     type: str = "and"
     min: Optional[int] = None               # count groups only
+
+
+@dataclass
+class WeightWant:
+    """One stat of a "best for my build" search: importance on a readable scale (1.0 = average)."""
+    key: str
+    weight: float
 
 
 @dataclass
@@ -69,6 +79,11 @@ class SearchRequest:
     corrupted: Optional[bool] = None        # None = any, False = not corrupted, True = corrupted only
     min_price: Optional[float] = None
     collapse: bool = False                  # "Collapse listings by account"
+    # v0.4.5 "Best for my build": sort by a weighted sum of stats (statgroup.0 desc) instead of price.
+    sort: str = "cheapest"                  # "cheapest" | "best"
+    weights: List[WeightWant] = field(default_factory=list)   # importance per stat (best only)
+    weights_auto: bool = True               # the service derives weights from the build; `weights` override/extend
+    weight_min: Optional[float] = None      # minimum weighted total (site units); None = none
 
     def __post_init__(self) -> None:
         if self.corrupted is None and self.exclude_corrupted:
@@ -92,7 +107,14 @@ class SearchRequest:
             else:
                 mn = _num(g.get("min"))
                 groups.append(StatGroup(type=str(g.get("type") or "and"), min=None if mn is None else int(mn)))
+        weights = _weights_from(d.pop("weights", None))
         known = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
+        if "weight_min" in known:
+            known["weight_min"] = _num(known["weight_min"])
+        if known.get("sort") in (None, "", "price"):
+            known["sort"] = "cheapest"
+        if "weights_auto" in known:
+            known["weights_auto"] = known["weights_auto"] not in (False, "false", 0, "0")
         for k in ("max_price", "min_price"):
             if k in known:
                 known[k] = _num(known[k])
@@ -114,7 +136,7 @@ class SearchRequest:
             known["currency"] = None
         if "count_min" in known:
             known["count_min"] = int(float(known["count_min"] or 1))
-        return cls(stats=stats, groups=groups, **known)
+        return cls(stats=stats, groups=groups, weights=weights, **known)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -137,6 +159,21 @@ class SearchRequest:
     def wanted(self) -> List[StatWant]:
         """Stats a listing should have (everything except "not" groups)."""
         return [s for s in self.stats if self.group_type(s) != "not"]
+
+
+def _weights_from(v: Any) -> List[WeightWant]:
+    """[{key, weight}] or {key: weight} -> [WeightWant] (weight 0 or empty = drop that stat)."""
+    if not v:
+        return []
+    items = v.items() if isinstance(v, dict) else [(w.key, w.weight) if isinstance(w, WeightWant)
+                                                    else (w.get("key"), w.get("weight")) for w in v]
+    out = []
+    for k, w in items:
+        w = _num(w)
+        if w is None:
+            continue
+        out.append(WeightWant(key=str(k), weight=float(w)))
+    return out
 
 
 def _num(v: Any) -> Optional[float]:
@@ -188,6 +225,15 @@ def validate(req: SearchRequest) -> None:
     for g in req.groups:
         if g.type not in GROUP_TYPES:
             raise QueryError(f"Unknown stat group type {g.type!r}")
+    if req.sort not in SORTS:
+        raise QueryError(f"Unknown sort {req.sort!r}; use cheapest or best")
+    for w in req.weights:
+        if w.key not in W.WEIGHT_IDS:
+            raise QueryError(f"Can't weight {w.key!r}; weightable stats: {', '.join(sorted(W.WEIGHT_IDS))}")
+        if not math.isfinite(w.weight) or not (0 <= w.weight <= 100):
+            raise QueryError(f"{STATS[w.key].label if w.key in STATS else w.key}: weight must be 0 to 100")
+    if req.weight_min is not None and req.weight_min < 0:
+        raise QueryError("The minimum weighted total must be 0 or more")
     seen = set()
     for s in req.stats:
         if s.key not in STATS:
@@ -276,21 +322,46 @@ def build_query(req: SearchRequest) -> Dict[str, Any]:
         query["name"] = req.name
     if req.base_type:
         query["type"] = req.base_type
+    weighted = weight_filters(req) if req.sort == "best" else []
+    if weighted:
+        # Path of Building's layout: the weighted group first ("statgroup.0" is what the sort refers to)
+        wg: Dict[str, Any] = {"type": "weight", "filters": weighted, "value": {"min": req.weight_min or 0}}
+        groups = [wg] + groups
     query["stats"] = groups if groups else [{"type": "and", "filters": []}]
     query["filters"] = filters
-    body = {"query": query, "sort": {"price": "asc"}}
+    body = {"query": query, "sort": dict(W.SORT_BEST if weighted else W.SORT_CHEAPEST)}
+    if weighted:                               # keep under the site's limit: drop the least important filters
+        while estimate_complexity(body) > MAX_COMPLEXITY - W.COMPLEXITY_HEADROOM and len(weighted) > 1:
+            weighted.pop()
     c = estimate_complexity(body)
     if c > MAX_COMPLEXITY:
         raise QueryError(f"Query too complex ({c} > {MAX_COMPLEXITY}); untick some stats")
     return body
 
 
+def weight_filters(req: SearchRequest) -> List[Dict[str, Any]]:
+    """The weighted group's filters, most important stat first (each stat: its explicit and implicit ids)."""
+    cat = SLOTS[req.slot].category if req.slot in SLOTS else None
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for w in sorted(req.weights, key=lambda w: -w.weight)[:W.MAX_WEIGHTED_STATS]:
+        if w.weight <= 0:
+            continue
+        key = resolve_stat(w.key, req.slot)
+        for sid in W.ids_for(key, cat):
+            if sid not in seen:
+                seen.add(sid)
+                out.append({"id": sid, "value": {"weight": W.per_unit(key, w.weight)}})
+    return out
+
+
 def estimate_complexity(body: Dict[str, Any]) -> int:
-    """Rough PoB2-style estimate: 4 per stat filter, 3 per other filter."""
+    """Rough PoB2-style estimate: 4 per stat filter, 3 per other filter, 54 for a weighted group."""
     q = body.get("query", {})
     n_stats = sum(len(g.get("filters", [])) for g in q.get("stats", []))
     n_other = sum(len(sec.get("filters", {})) for sec in q.get("filters", {}).values())
-    return n_stats * COST_PER_STAT + n_other * COST_PER_FILTER
+    weighted = sum(W.WEIGHT_GROUP_BASE for g in q.get("stats", []) if g.get("type") == "weight")
+    return n_stats * COST_PER_STAT + n_other * COST_PER_FILTER + weighted
 
 
 def query_hash(body: Dict[str, Any], league: str) -> str:

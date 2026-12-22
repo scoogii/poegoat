@@ -49,6 +49,11 @@ def trade_shots(page, ctx, url, sfx):
     page.mouse.click(box["x"] + 8, box["y"] + box["height"] / 2); time.sleep(0.3)
     assert page.evaluate("document.querySelector('.result').classList.contains('open')"), "card click didn't expand"
     clean(page); shot("03-trade-results-expanded")
+    # Best for my build: "Optimising for" opened (the weights, each editable)
+    assert page.evaluate("document.querySelector('#f-sort').value") == "best", "Fill from my build should pick Best"
+    page.click("#opt-line summary"); time.sleep(0.3)
+    clean(page); shot("03c-trade-best-weights")
+    page.click("#opt-line summary"); time.sleep(0.2)
     page.click("#btn-filters")
 
 

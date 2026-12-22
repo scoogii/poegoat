@@ -3,6 +3,23 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.4.5
+
+**New**
+- **Best for my build.** Ask Claude and the Trade Finder now search for the best items for your build within your budget (like Path of Building's "Find better item"), not the cheapest listings. The trade site ranks listings by the stats that matter for that slot: for a ring your life, chaos res and the attributes you're short of; for a weapon the damage stats of the skills on that weapon set (for your swap cannon: physical damage, grenade mods and projectile levels for Oil Grenade). Resistances you need to stay capped and your budget remain hard limits.
+- Weapon weights come from Path of Building: PoeGoat adds one typical roll of each stat to your current weapon and measures the DPS change, so stats that don't help your skills (attack speed for cooldown grenades, crit on Redemption) aren't searched for.
+- **Sort: Best for my build / Cheapest first** in the Trade Finder's search bar. Filling from your build picks Best. An **Optimising for: …** line above the results shows what the search ranked by and where the weights came from; open it to change a weight and search again.
+- Ask Claude scores the top 20 listings of a best search (weapons also get Path of Building's DPS change), tells you what it optimised for, and checks its top weapon picks in Path of Building before recommending one. Ask for "the cheapest" to get a price-sorted search.
+
+**Fixes**
+- Ask Claude no longer fails with "Invalid `signature` in `thinking` block" after you sync your build (or switch model) in the middle of a chat.
+- Ask Claude kept recommending weak weapons: it only ever saw the 10 cheapest listings that barely met the minimums. Its searches are now best-first.
+- Ask Claude's progress lines say what it's doing ('Read your character', 'Checked Path of Building') instead of tool names, and the update notice no longer covers Save settings.
+- Ask Claude can now search for a specific unique, like **Redemption**, and compare rolls (for example "Redemption with 355%+ increased Physical Damage under 60 ex"). It used to say its search couldn't filter uniques.
+- Ask Claude's searches can set a maximum as well as a minimum for a stat, and search by exact base type (such as Trarthan Cannon).
+- New weapon stats for searches: % increased Physical Damage and Adds Physical Damage on the weapon itself, which matter for Oil Grenade (it turns physical damage into fire).
+- Tables in Ask Claude's answers now show as proper tables instead of lines of `| … |` text.
+
 ## v0.4.4
 
 **New**

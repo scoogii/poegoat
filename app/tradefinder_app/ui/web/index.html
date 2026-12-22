@@ -67,6 +67,7 @@ document.write('<link rel="stylesheet" href="app.css?v='+window.__UI_V+'">');})(
             </div>
             <select id="f-slot" class="sb-cat" aria-label="Item Category" title="Item Category"></select>
             <div class="sb-aux">
+              <select id="f-sort" class="sb-sort" aria-label="Sort listings by" title="Best for my build: the trade site ranks listings by the stats your build needs, within your budget (like Path of Building's Find better item). Cheapest first: by price."><option value="best">Best for my build</option><option value="cheapest">Cheapest first</option></select>
               <button type="button" class="link-btn" id="btn-typeit" aria-pressed="false">Type it instead…</button>
               <span class="menu-wrap"><button type="button" class="btn btn-ghost btn-sm" id="btn-recent" aria-haspopup="menu" aria-expanded="false" aria-controls="recent-menu">Recent <span aria-hidden="true">▾</span></button>
                 <div class="menu recent-menu" id="recent-menu" role="menu" aria-label="Recent searches" hidden></div></span>
@@ -158,6 +159,7 @@ document.write('<link rel="stylesheet" href="app.css?v='+window.__UI_V+'">');})(
           </div>
           <div class="budget-pill" id="budget-pill" aria-live="polite"></div>
         </div>
+        <div id="opt-line" class="opt-line" hidden></div>
         <div id="results"></div>
       </section>
       <!-- PRICES -->

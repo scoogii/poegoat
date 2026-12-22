@@ -495,6 +495,7 @@ class Item:
         self.price: Optional[Tuple[float, str]] = None
         self.source = ""
         self.mod_lines: List[str] = []
+        self.raw = ""                       # the item's own PoB text (builds only), e.g. for PoB calculations
 
     @property
     def label(self) -> str:
@@ -847,6 +848,7 @@ class Profile:
             iid, sname = a.get("itemId", "0"), html.unescape(a.get("name", ""))
             if iid != "0" and iid in items_raw:
                 it = parse_item_text(items_raw[iid], source="pob")
+                it.raw = items_raw[iid]
                 if sname in SLOT_TO_CATEGORY and not it.category:
                     it.category = SLOT_TO_CATEGORY[sname]
                 self.slots[sname] = it

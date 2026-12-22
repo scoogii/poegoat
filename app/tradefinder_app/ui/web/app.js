@@ -100,6 +100,7 @@ function go(page){
   if (!TITLES[page]) page = 'character';
   S.page = page;
   $$('.page').forEach(p => p.hidden = p.id !== 'page-' + page);
+  document.body.dataset.page = page;            // CSS: toasts sit above Settings' Save button
   $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.page === page));
   $('#page-title').textContent = TITLES[page];
   if (location.hash !== '#' + page) history.replaceState(null, '', '#' + page);
@@ -225,6 +226,7 @@ async function initTrade(){
   $('#btn-copylink').onclick = async () => { try { const p = await backend.call('preview_query', {request: readForm()}); copy(p.link, 'Trade link copied'); } catch (e) { toast('Check the filters', e.message, 'error'); } };
   $('#btn-opensearch').onclick = async () => { try { const p = await backend.call('preview_query', {request: readForm()}); toast(await backend.call('open_link', {url: p.link}), '', 'ok', 3000); } catch (e) { toast('Check the filters', e.message, 'error'); } };
   $('#r-sort').onchange = e => { T.sort = e.target.value; renderResults(); };
+  $('#f-sort').onchange = e => { T.f.sort = e.target.value; renderOpt(); };
   $('#r-hidefail').onchange = e => { T.hideFail = e.target.checked; renderResults(); };
   $('#r-onlyup').onchange = e => { T.onlyUp = e.target.checked; renderResults(); };
   $('#results').addEventListener('click', resultClick);
@@ -262,6 +264,7 @@ function setField(el){
 function renderFilters(autoOpen){
   const f = T.f;
   $('#f-slot').value = f.slot;
+  $('#f-sort').value = f.sort === 'best' ? 'best' : 'cheapest';
   $$('#filters [data-f]').forEach(el => { const v = f[el.dataset.f]; if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? ''; });
   const picked = f.name ? `${f.name}${f.base_type ? ' · ' + f.base_type : ''}` : f.base_type;
   const lvl = myLevel(); $('#btn-mylevel').textContent = lvl ? `Wearable at my level (${lvl})` : 'Wearable at my level';
@@ -542,8 +545,35 @@ function sortedRows(r){
   else if (T.sort === 'value') rows.sort((a, b) => ((b.score || 0) / Math.max(px(b), 0.5)) - ((a.score || 0) / Math.max(px(a), 0.5)));
   return rows;
 }
+/* "Optimising for: Phys dmg % ×1.8, …" under the results bar (Best for my build). Click to open; each weight is
+   editable (your edits go on top of the build's weights on the next search). */
+function renderOpt(){
+  const box = $('#opt-line'), r = T.results, w = r && r.weights;
+  if (T.f.sort !== 'best' || !w) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  if (!w.active) { box.innerHTML = `<div class="opt-note">${esc(w.note || 'Sorted by price.')}</div>`; return; }
+  const mine = Object.fromEntries((T.f.weights || []).map(x => [x.key, x.weight]));
+  const items = w.weights.slice();
+  Object.keys(mine).forEach(k => { if (!items.some(x => x.key === k)) items.push({key: k, weight: mine[k], short: statDef(k).short}); });
+  const val = x => mine[x.key] ?? x.weight, edited = Object.keys(mine).length > 0;
+  const top = items.filter(x => val(x) > 0).sort((a, b) => val(b) - val(a));
+  const sum = top.slice(0, 5).map(x => `<b>${esc(x.short || statDef(x.key).short)}</b> ×${fmt(val(x), 2)}`).join(', ') + (top.length > 5 ? `, +${top.length - 5} more` : '');
+  const why = w.why || {};
+  const rows = items.map(x => `<label class="ow-row${mine[x.key] != null ? ' edited' : ''}"><span class="ow-name">${esc(x.short || statDef(x.key).short)}${why[x.key] ? whyIcon(why[x.key], x.short || x.key) : ''}</span>
+      <input type="number" min="0" max="100" step="0.1" value="${val(x)}" data-wkey="${esc(x.key)}" aria-label="Weight for ${esc(x.label || statDef(x.key).label)}"></label>`).join('');
+  const minNote = w.min ? `Listings must reach at least <b>${fmt(w.min, 0)}</b>${w.auto_min && w.current ? ` (half of your ${esc(w.current)})` : ''}. ` : '';
+  box.innerHTML = `<details class="opt" ${T.optOpen ? 'open' : ''}><summary><span class="opt-k">Optimising for:</span> ${sum} <span class="dim">· from ${esc(w.source_label)}</span>${edited ? ' <span class="tag tag-muted">edited</span>' : ''}</summary>
+    <div class="opt-body"><div class="ow-grid">${rows}</div>
+      <div class="opt-foot"><span class="fine">${minNote}${w.note ? esc(w.note) + ' ' : ''}Weights: 1 = an average stat of this search. 0 ignores a stat.</span>
+        <span class="foot-btns">${edited ? '<button type="button" class="link-btn" id="opt-reset">Reset to my build</button>' : ''}<button type="button" class="btn btn-sm btn-gold" id="opt-apply"${edited ? '' : ' disabled'}>Search again</button></span></div></div></details>`;
+  const d = $('details', box); d.ontoggle = () => { T.optOpen = d.open; };
+  $$('[data-wkey]', box).forEach(inp => inp.onchange = () => { T.f = TF.setWeight(T.f, inp.dataset.wkey, inp.value); renderOpt(); });
+  if ($('#opt-reset', box)) $('#opt-reset', box).onclick = () => { T.f.weights = []; renderOpt(); };
+  $('#opt-apply', box).onclick = () => startSearch();
+}
 function renderResults(){
   const box = $('#results'), r = T.results, tools = $('#res-tools'), cnt = $('#res-count');
+  renderOpt();
   tools.hidden = !(r && r.rows && r.rows.length);
   if (!r) { cnt.textContent = '';
     box.innerHTML = `<div class="empty"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><h3>Search like on the trade site</h3>
@@ -567,7 +597,7 @@ function renderResults(){
   cnt.innerHTML = `Showing <b>${rows.length}</b> of ${fmt(r.total)}${meta ? ` <span class="dim">· ${meta}</span>` : ''}`;
   $('#r-sort').value = T.sort; $('#r-hidefail').checked = T.hideFail; $('#r-onlyup').checked = T.onlyUp;
   const more = r.can_load_more ? `<button type="button" class="btn load-more" id="btn-more">Load ${Math.min(10, r.available - r.fetched)} more <span class="dim">(${r.fetched + 1}–${Math.min(r.fetched + 10, r.available)} of ${fmt(r.total)})</span></button><div id="more-sentinel"></div>`
-    : (r.fetched >= r.cap && r.total > r.fetched ? `<div class="fine center">Showing the cheapest ${r.fetched} of ${fmt(r.total)}. Narrow the stats, or raise <b>Results per search</b> in Settings.</div>` : '');
+    : (r.fetched >= r.cap && r.total > r.fetched ? `<div class="fine center">Showing the ${r.sort === 'best' ? 'best' : 'cheapest'} ${r.fetched} of ${fmt(r.total)}. Narrow the stats, or raise <b>Results per search</b> in Settings.</div>` : '');
   box.innerHTML = banners.join('') + `<div class="result-list">${rows.map(resultCard).join('')}</div>
     ${hidden ? `<div class="fine center">${hidden} hidden by Hide failing / Only upgrades · <button type="button" class="link-btn" id="r-showall">show all</button></div>` : ''}${more}`;
   if ($('#r-showall')) $('#r-showall').onclick = () => { T.hideFail = T.onlyUp = false; renderResults(); };
@@ -780,13 +810,29 @@ function mdInline(t){
     ? `<a href="#" data-trade-url="${url}">${txt}</a>` : `${txt} <span class="dim">(${url})</span>`);
   return h;
 }
+const isTableRow = l => /^\s*\|.*\|\s*$/.test(l);
+const isTableSep = l => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
+const tableCells = l => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+function mdTable(rows){
+  const [head, , ...body] = rows;
+  const th = tableCells(head).map(c => `<th>${mdInline(c)}</th>`).join('');
+  const tb = body.map(r => `<tr>${tableCells(r).map(c => `<td>${mdInline(c)}</td>`).join('')}</tr>`).join('');
+  return `<div class="md-table"><table><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`;
+}
 function mdBlocks(text){
   const out = []; let list = null;
   const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
-  for (const raw of text.split('\n')) {
-    const line = raw.trimEnd();
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trimEnd();
     let m;
     if (!line.trim()) { close(); continue; }
+    // GitHub-style table: header row, separator row (|---|---|), then body rows
+    if (isTableRow(line) && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      close(); const rows = [line, lines[i + 1]]; i += 2;
+      while (i < lines.length && isTableRow(lines[i])) rows.push(lines[i++].trimEnd());
+      i--; out.push(mdTable(rows)); continue;
+    }
     if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { close(); out.push(`<h${Math.min(6, m[1].length + 2)}>${mdInline(m[2])}</h${Math.min(6, m[1].length + 2)}>`); continue; }
     if ((m = line.match(/^\s*[-*•]\s+(.*)$/))) { if (list !== 'ul') { close(); out.push('<ul>'); list = 'ul'; } out.push(`<li>${mdInline(m[1])}</li>`); continue; }
     if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) { if (list !== 'ol') { close(); out.push('<ol>'); list = 'ol'; } out.push(`<li>${mdInline(m[1])}</li>`); continue; }
@@ -798,7 +844,10 @@ function mdBlocks(text){
 /* ---------------------------------------------------------------- Ask Claude */
 const SUGGESTED = ['What should I upgrade next?', 'Find a belt that fixes my chaos res under 100 ex', 'Why am I dying at T15?'];
 const TOOL_LABEL = {search_trade: 'Searched trade', simulate_plan: 'Simulated plan', price_check: 'Checked poe.ninja', get_build_summary: 'Read your build',
-  get_slot_needs: 'Read slot needs', make_trade_link: 'Built a trade link'};
+  get_slot_needs: 'Read slot needs', make_trade_link: 'Built a trade link', get_character_detail: 'Read your character',
+  pob_compare_item: 'Checked Path of Building'};
+// any tool without a label: "some_new_tool" -> "Some new tool"
+function toolLabel(name){ const n = String(name || ''); return TOOL_LABEL[n] || (n.replace(/_+/g, ' ').trim().replace(/^./, c => c.toUpperCase()) || 'Tool'); }
 S.chat = {version: -1, data: null, timer: null};
 function claudeKeyForm(){
   const c = S.state.claude || {};
@@ -893,10 +942,10 @@ function toolArgs(p){
 function toolPart(p){
   const icon = p.status === 'running' ? '<div class="spinner"></div>' : p.status === 'error' ? '<span class="t-ic bad">!</span>' : '<span class="t-ic ok">✓</span>';
   let card = '';
-  if (p.card && p.card.type === 'listings') card = `<div class="tool-card"><div class="tc-head">${esc(p.card.title)}</div>${p.card.rows.map(chatRow).join('')}</div>`;
+  if (p.card && p.card.type === 'listings') card = `<div class="tool-card"><div class="tc-head">${esc(p.card.title)}</div>${p.card.weights ? `<div class="tc-weights">${esc(p.card.weights)}</div>` : ''}${p.card.rows.map(chatRow).join('')}</div>`;
   if (p.card && p.card.type === 'plan') card = planCard(p.card);
   if (p.card && p.card.type === 'link') card = `<div class="tool-card"><button class="btn btn-sm" data-trade-url="${esc(p.card.link)}">Open search on trade site</button></div>`;
-  return `<div class="tool ${p.status}"><div class="tool-line">${icon}<b>${esc(TOOL_LABEL[p.name] || p.name)}</b><span class="dim">${esc(toolArgs(p))}</span>${p.status === 'error' ? `<span class="v-bad">${esc(toolErr(p.error))}</span>` : ''}</div>${card}</div>`;
+  return `<div class="tool ${p.status}"><div class="tool-line">${icon}<b>${esc(toolLabel(p.name))}</b><span class="dim">${esc(toolArgs(p))}</span>${p.status === 'error' ? `<span class="v-bad">${esc(toolErr(p.error))}</span>` : ''}</div>${card}</div>`;
 }
 function toolErr(e){ try { const j = JSON.parse(e); return j.message || j.error || e; } catch (_) { return e || ''; } }
 function chatRow(x){
