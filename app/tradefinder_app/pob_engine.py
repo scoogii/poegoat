@@ -11,6 +11,8 @@ build, and talks to one long-lived LuaJIT process (pob_driver.lua) with one JSON
     engine.calc_with_items(xml, [("Ring 1", a), ("Belt", b)])
     engine.skill_dps(xml, "Incendiary Shot")
     engine.compare(xml, [("Weapon 1 Swap", text)], skills=["Oil Grenade"], weapon_set=2)
+    engine.calc_with_tree(xml, add=[26196], remove=[4031])        # a respec (v0.4.6)
+    engine.compare_tree(xml, add, remove, skills=[("Incendiary Shot", 1), ("Oil Grenade", 2)])
 
 Requests time out (the process is killed and restarted on the next call); a crash is retried once with
 a fresh process. Results are cached (same build + same request -> no recalculation). Every failure is a
@@ -52,6 +54,12 @@ COMPARE_METRICS: List[Tuple[str, str, bool]] = [
     ("ReqDex", "Dex required", False), ("ReqInt", "Int required", False),
     ("EffectiveMovementSpeedMod", "movement speed", True),
 ]
+# extra numbers for a respec (regen, spirit, physical damage reduction)
+TREE_METRICS: List[Tuple[str, str, bool]] = [
+    ("Spirit", "Spirit", True), ("LifeRegenRecovery", "life regen /s", True),
+    ("PhysicalDamageReduction", "phys damage reduction %", True), ("EvadeChance", "evade chance %", True),
+]
+TREE_STATS = ("ExtraPoints", "PassivePointsToWeaponSetPoints")
 DAMAGE_KEYS = ("CombinedDPS", "TotalDPS", "TotalDotDPS", "IgniteDPS", "AverageHit", "Speed")
 
 
@@ -285,20 +293,27 @@ class PobEngine:
         return hashlib.sha1(build_xml.encode("utf-8")).hexdigest()
 
     def _calc(self, build_xml: str, items: Sequence[Tuple[str, Optional[str]]] = (), skill: Optional[str] = None,
-              weapon_set: Optional[int] = None, extra_stats: Iterable[str] = ()) -> Dict[str, Any]:
+              weapon_set: Optional[int] = None, extra_stats: Iterable[str] = (),
+              tree: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         key = self.build_key(build_xml)
         items = [(str(s), t) for s, t in items]
-        ck = hashlib.sha1(json.dumps([key, items, skill, weapon_set, sorted(extra_stats)], sort_keys=True)
+        tree = _norm_tree(tree)
+        ck = hashlib.sha1(json.dumps([key, items, skill, weapon_set, sorted(extra_stats), tree], sort_keys=True)
                           .encode("utf-8")).hexdigest()
         if ck in self._cache:
             self._cache.move_to_end(ck)
             return self._cache[ck]
         t0 = time.monotonic()
-        res = self._request({"cmd": "calc", "key": key, "xml": build_xml, "skill": skill, "weapon_set": weapon_set,
-                             "items": [{"slot": s, "text": t} for s, t in items], "extra_stats": list(extra_stats)})
+        payload = {"cmd": "calc", "key": key, "xml": build_xml, "skill": skill, "weapon_set": weapon_set,
+                   "items": [{"slot": s, "text": t} for s, t in items], "extra_stats": list(extra_stats)}
+        if tree:
+            payload["tree"] = tree
+        res = self._request(payload)
         self.calcs += 1
         out = {"output": res.get("output") or {}, "main_skill": res.get("main_skill") or {},
                "warnings": [w for w in res.get("warnings") or [] if w], "seconds": round(time.monotonic() - t0, 2)}
+        if res.get("tree"):
+            out["tree"] = res["tree"]
         self._cache[ck] = out
         while len(self._cache) > self.cache_size:
             self._cache.popitem(last=False)
@@ -345,8 +360,58 @@ class PobEngine:
         return {"skills": per_skill, "defence": defence, "warnings": warnings, "pob_version": self.version}
 
 
+    # ------------------------------------------------------------------ passive tree (v0.4.6)
+    def tree_info(self, build_xml: str) -> Dict[str, Any]:
+        """PoB's own point counts for the build (used, ascendancy, per weapon set, extra points, level)."""
+        r = self._request({"cmd": "tree_info", "key": self.build_key(build_xml), "xml": build_xml})
+        return {k: r.get(k) for k in ("counts", "class", "ascendancy", "alloc")}
+
+    def calc_with_tree(self, build_xml: str, add: Sequence[int] = (), remove: Sequence[int] = (),
+                       skill: Optional[str] = None, weapon_set: Optional[int] = None,
+                       attr: Optional[Dict[int, int]] = None) -> Dict[str, Any]:
+        """The build with passive nodes allocated (`add`) and refunded (`remove`), recalculated by PoB.
+        The caller checks that the result is a connected tree (passives.py); PoB itself doesn't."""
+        return self._calc(build_xml, (), skill, weapon_set, TREE_STATS,
+                          {"add": list(add), "remove": list(remove), "attr": attr or {}})
+
+    def compare_tree(self, build_xml: str, add: Sequence[int] = (), remove: Sequence[int] = (),
+                     skills: Sequence[Tuple[Optional[str], Optional[int]]] = ((None, None),),
+                     attr: Optional[Dict[int, int]] = None) -> Dict[str, Any]:
+        """Before/after like compare(), for a respec: damage per (skill, weapon set), defences once."""
+        tree = {"add": list(add), "remove": list(remove), "attr": attr or {}}
+        per_skill: List[Dict[str, Any]] = []
+        defence: Dict[str, Any] = {}
+        warnings: List[str] = []
+        after_tree: Dict[str, Any] = {}
+        for i, (sk, ws) in enumerate(skills or ((None, None),)):
+            b = self._calc(build_xml, (), sk, ws, TREE_STATS)
+            a = self._calc(build_xml, (), sk, ws, TREE_STATS, tree)
+            warnings += [w for w in a["warnings"] if w not in warnings]
+            per_skill.append({"skill": b["main_skill"].get("name") or sk, "part": b["main_skill"].get("part"),
+                              "weapon_set": b["main_skill"].get("weapon_set"),
+                              "metrics": metric_rows(b["output"], a["output"], DAMAGE_KEYS)})
+            if i == 0:
+                defence = metric_rows(b["output"], a["output"], [k for k, _, _ in COMPARE_METRICS + TREE_METRICS
+                                                                  if k not in DAMAGE_KEYS])
+                after_tree = a.get("tree") or {}
+        return {"skills": per_skill, "defence": defence, "warnings": warnings, "tree_after": after_tree,
+                "pob_version": self.version}
+
+
+def _norm_tree(tree: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Canonical respec request (sorted ids; attr keys as strings) so the cache key is stable."""
+    if not tree:
+        return None
+    add = sorted({int(x) for x in tree.get("add") or []})
+    rem = sorted({int(x) for x in tree.get("remove") or []})
+    if not add and not rem:
+        return None
+    attr = {str(int(k)): int(v) for k, v in (tree.get("attr") or {}).items() if int(k) in add}
+    return {"add": add, "remove": rem, "attr": attr}
+
+
 def metric_rows(before: Dict[str, Any], after: Dict[str, Any], keys: Iterable[str]) -> Dict[str, Dict[str, Any]]:
-    labels = {k: (lab, up) for k, lab, up in COMPARE_METRICS}
+    labels = {k: (lab, up) for k, lab, up in COMPARE_METRICS + TREE_METRICS}
     out: Dict[str, Dict[str, Any]] = {}
     for k in keys:
         b, a = _num(before.get(k)), _num(after.get(k))

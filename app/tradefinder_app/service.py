@@ -374,8 +374,10 @@ class TradeFinderService:
         if prof is None:
             return
         ov = self.scorer.overview(prof)
+        b = self.storage.active_build()
         self.storage.add_snapshot(source, self.scorer.snapshot(prof), character, ov.get("needs"),
-                                  note="stats from last PoB import" if source == "account" else "")
+                                  note="stats from last PoB import" if source == "account" else "",
+                                  code=(b or {}).get("code"))
 
     # ---------------------------------------------------------------- character
     def character_overview(self) -> Dict[str, Any]:

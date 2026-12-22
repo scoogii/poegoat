@@ -5,7 +5,8 @@ Tables (the Progress module will read `snapshots`):
   builds(id, name, code, summary_json, created_at, active)
   searches(id, created_at, league, query_hash, request_json, query_json, search_id, total, link)
   listings(search_pk, position, listing_id, raw_json, price_amount, price_currency)
-  snapshots(id, created_at, source, character, level, class, ascendancy, archetype, stats_json, items_json, needs_json)
+  snapshots(id, created_at, source, character, level, class, ascendancy, archetype, stats_json, items_json, needs_json,
+            note, code)   code (v0.4.6): the PoB code of the build at that time, for tree/build diffs
   price_checks(id, created_at, item, rarity, kind, title, lines_json, ex, stack, league)
   plans(id, name, changes_json, updated_at, active)   what-if plan tray (Trade Finder)
 
@@ -108,8 +109,15 @@ class Storage:
             self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        self._migrate_schema()
         self.db.commit()
         self._migrate_settings()
+
+    def _migrate_schema(self) -> None:
+        """v0.4.6: snapshots keep the build's PoB code (diff any two snapshots)."""
+        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(snapshots)")}
+        if "code" not in cols:
+            self.db.execute("ALTER TABLE snapshots ADD COLUMN code TEXT")
 
     def _migrate_settings(self) -> None:
         """v0.4.1: old defaults (30 results = 3 fetches at once, 2 min cache) -> 20 (lazy) and 5 min."""
@@ -202,22 +210,38 @@ class Storage:
 
     # ---------------------------------------------------------------- snapshots (Progress module history)
     def add_snapshot(self, source: str, snap: Dict[str, Any], character: Optional[str] = None,
-                     needs: Optional[List[Dict[str, Any]]] = None, note: str = "") -> int:
+                     needs: Optional[List[Dict[str, Any]]] = None, note: str = "", code: Optional[str] = None) -> int:
         with self._lock:
             cur = self.db.execute(
                 "INSERT INTO snapshots(created_at, source, character, level, class, ascendancy, archetype, stats_json,"
-                " items_json, needs_json, note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                " items_json, needs_json, note, code) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (time.time(), source, character, snap.get("level"), snap.get("class"), snap.get("ascendancy"),
                  snap.get("archetype"), json.dumps(snap.get("stats", {})), json.dumps(snap.get("items", {})),
-                 json.dumps(needs or []), note))
+                 json.dumps(needs or []), note, code))
             self.db.commit()
             return int(cur.lastrowid)
 
     def snapshots(self, limit: int = 50) -> List[Dict[str, Any]]:
         with self._lock:
-            rows = self.db.execute("SELECT id, created_at, source, character, level, archetype, note FROM snapshots "
-                                   "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        return [dict(r) for r in rows]
+            rows = self.db.execute("SELECT id, created_at, source, character, level, ascendancy, archetype, note, "
+                                   "code IS NOT NULL AS has_code FROM snapshots ORDER BY id DESC LIMIT ?",
+                                   (limit,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["has_code"] = bool(d["has_code"])
+            out.append(d)
+        return out
+
+    def snapshot(self, sid: int) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            r = self.db.execute("SELECT * FROM snapshots WHERE id=?", (int(sid),)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        for k in ("stats_json", "items_json", "needs_json"):
+            d[k[:-5]] = json.loads(d.pop(k) or "null")
+        return d
 
     # ---------------------------------------------------------------- price check history
     def add_price_check(self, e: Dict[str, Any]) -> None:
