@@ -115,6 +115,28 @@ Common options: `--ref SRC` (adds and stores a reference build), `--no-bench`, `
    Each stat's line shows its points and its share of the score change, and those shares add up exactly to `score − 5`.
 8. **Price efficiency**: points per exalted and (score − 5) per exalted. Rates are placeholders, so set yours with `--rate`.
 
+### Weapon sets (v0.4.4)
+
+PoB exports each skill group's `set1`/`set2`/`set3` flags, the weapon-set-only passives (`<WeaponSet1/2 nodes>`)
+and its numbers for ONE set: the set the main skill uses (`Profile.computed_weapon_set`). A weapon candidate is
+scored against the weapon **in that set** (`Weapon 1 Swap` is weapon set 2): a cannon goes to the set holding your
+Redemption, a crossbow to the crossbow set (`resolve_weapon_slot`). For a set other than the computed one, the
+character's res/attributes/Spirit/life are re-based for that set (`set_view`: swap that set's weapons and set-only
+passives for the other's), and damage weights come only from skills usable with the set (`derive_weights(p, ws)`).
+Grenade mods (`grenade_proj`, `grenade_twice`, `grenade_cdr`, `grenade_duration`, `grenade_cd_uses`,
+`grenade_levels`) use the 1.0 wording from Exiled-Exchange-2's stat data; Oil Grenade's oil converts physical to
+fire, so physical weapon weights on its set are raised. `simulate_plan` reports a `weapon_sets` sheet for any
+other set a plan touches. For exact DPS/EHP PoeGoat runs Path of Building itself (`app/tradefinder_app/pob_engine.py`).
+
+### Character sheet
+
+`character_sheet(src, section)` returns everything in a PoB export: items in every slot (both weapon sets, flasks,
+charms, jewels; runes; mods grouped implicit/rune/enchant/explicit/corrupted with rolled values; base,
+requirements and weapon base stats from `pob_bases.json`), skills per weapon set, passives by name
+(`tree_nodes.json`: ascendancy, keystones, notables, weapon-set passives with totals, jewel sockets), every
+PlayerStat and the config. `character_sheet_text()` / `character_sheet_compact()` render it for Ask Claude.
+Both JSON files are generated from Path of Building's data by `scripts/gen_tree_nodes.lua` / `gen_pob_bases.lua`.
+
 ## 4. Worked examples (actual output against build9.xml)
 
 These come from `python scorer.py score --pob tests/fixtures/build9.xml tests/samples/candidates.txt`.
@@ -345,7 +367,7 @@ import box if your tool supports that.
   * uniques: Decree of Flight 2/3, plus Headhunter, Kalandra's Touch, Morior Invictus, Defiance of Destiny and Alpha's Howl in the dream build.
 
 ## 7. Known limitations
-* **No full PoB recalculation.** Deltas are linear approximations. Things like % increased life, global
+* **No full PoB recalculation here.** (The app's `pob_engine.py` runs PoB itself for exact numbers.) Deltas are linear approximations. Things like % increased life, global
   armour %, conversion and more multipliers are estimated from PoB's `Spec:*Inc` stats, and **weapon DPS isn't simulated**: the weapon's
   base damage and APS are ignored, so it's judged on its mods only.
 * **Spirit:** PoB reports 54 spirit vs 182 reserved for this build, probably missing quest spirit. Any spirit loss is treated as a

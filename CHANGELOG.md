@@ -3,6 +3,17 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.4.4
+
+**New**
+- **Ask Claude knows your whole character.** It sees every item you have equipped, including your second weapon set (swap), flasks, charms, jewels and runes, with the full mod text, plus every skill and its supports, which weapon set each skill is used with, your ascendancy, keystones and notables, weapon-set passives, every stat Path of Building exports and your PoB config.
+- **Exact DPS and EHP from Path of Building.** PoeGoat now includes Path of Building's own calculation engine. Ask Claude about a weapon or an upgrade and it puts the item on your character in PoB and quotes the real before → after numbers: DPS of the skills that use that weapon, effective HP, max hit, life, resistances and attributes. It no longer guesses DPS. Plans you check with Claude get PoB numbers too.
+- **Weapon set 2 everywhere.** A weapon is now compared with the weapon in the same weapon set (a cannon with the Redemption on your swap, not with the crossbow on your first set), for the skills you use with that set (your grenades, say), on your character as it is with that set active. Slot needs, scores and the plan simulator all handle the swap set.
+- Grenade weapon mods are understood: extra grenade projectiles, the chance for grenades to activate a second time, grenade cooldown recovery, uses and duration. Oil Grenade's physical-to-fire conversion makes physical weapon damage count for ignite.
+
+**Fixes**
+- Cannon listings were scored against the crossbow in weapon set 1 and marked down for the crossbow mods they don't have (such as "% increased Elemental Damage with Attacks"). They're now scored against the weapon in the same weapon set.
+
 ## v0.4.3
 
 **New**

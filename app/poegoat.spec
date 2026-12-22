@@ -5,6 +5,11 @@
 # Deliberately NOT bundled: tradefinder_app/demo (demo data incl. a sample PoB export) and
 # scorer/refs (the developer's reference builds). New users start with an empty app.
 # installer/check_bundle.py enforces this in CI.
+#
+# Path of Building (exact DPS/EHP, tradefinder_app/pob_engine.py): app/vendor/pob from
+# scripts/fetch_pob.py (pinned PoB-PoE2 commit + LuaJIT) goes in as _internal/pob. Without it the app
+# still works with the approximate scorer; set POEGOAT_REQUIRE_POB=1 (the release build does) to fail.
+import os
 import re
 import sys
 from pathlib import Path
@@ -15,6 +20,12 @@ HERE = Path(SPECPATH).resolve()            # app/
 ROOT = HERE.parent
 SCORER = ROOT / "scorer"
 ICON = ROOT / "installer" / "poegoat.ico"
+POB = HERE / "vendor" / "pob"
+if not (POB / "src" / "HeadlessWrapper.lua").is_file():
+    if os.environ.get("POEGOAT_REQUIRE_POB") == "1":
+        raise SystemExit(f"Path of Building is missing in {POB}: run python scripts/fetch_pob.py first")
+    print(f"NOTE: {POB} not found; building without Path of Building (approximate scorer only)")
+    POB = None
 VERSION = re.search(r'__version__\s*=\s*"([^"]+)"', (HERE / "tradefinder_app" / "__init__.py").read_text()).group(1)
 
 hidden = [m for m in collect_submodules("tradefinder_app") if not m.startswith("tradefinder_app.demo")]
@@ -54,9 +65,12 @@ a = Analysis(
     pathex=[str(HERE), str(SCORER)],
     datas=[
         (str(SCORER / "bases.json"), "."),
+        (str(SCORER / "tree_nodes.json"), "."),               # character sheet: passive names/stats
+        (str(SCORER / "pob_bases.json"), "."),                # character sheet: base requirements
+        (str(HERE / "tradefinder_app" / "pob_driver.lua"), "tradefinder_app"),
         (str(HERE / "tradefinder_app" / "ui" / "web"), "tradefinder_app/ui/web"),
         (str(ICON), "tradefinder_app/ui"),            # window icon (paths.app_icon)
-    ] + keyring_meta,
+    ] + keyring_meta + ([(str(POB), "pob")] if POB else []),
     hiddenimports=hidden,
     excludes=["tradefinder_app.demo", "tkinter", "unittest", "pydoc_data"],
     noarchive=False,

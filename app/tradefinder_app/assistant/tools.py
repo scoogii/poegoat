@@ -18,6 +18,10 @@ TOP_N_DEFAULT, TOP_N_MAX = 5, 8
 MAX_SEARCHES = 4          # search_trade calls per question (enforced below; also stated in the system prompt)
 
 _STATS_DOC = ", ".join(sorted(STATS))
+# Slots incl. weapon set 2 (PoB names: "Weapon 1 Swap" is the main hand of weapon set 2)
+SET_SLOTS = ["Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap"]
+NEEDS_SLOTS = GEAR_SLOTS + SET_SLOTS
+SHEET_SECTIONS = ["all", "items", "skills", "passives", "stats", "config"]
 
 TOOL_DEFS: List[Dict[str, Any]] = [
     {"name": "get_build_summary",
@@ -31,7 +35,36 @@ TOOL_DEFS: List[Dict[str, Any]] = [
                     "for the caps, life target (vs reference builds), chaos res, attributes, plus the item "
                     "currently equipped there. Use before searching for that slot.",
      "input_schema": {"type": "object", "properties": {
-         "slot": {"type": "string", "enum": GEAR_SLOTS, "description": "PoB slot name"}}, "required": ["slot"]}},
+         "slot": {"type": "string", "enum": NEEDS_SLOTS,
+                  "description": "PoB slot name; 'Weapon 1 Swap' is weapon set 2"}}, "required": ["slot"]}},
+    {"name": "get_character_detail",
+     "description": "The player's WHOLE character from their PoB export as compact text, summary first. Sections: "
+                    "items = every equipped item in every slot incl. weapon set 2 (Weapon 1 Swap), flasks, charms, "
+                    "jewels and runes/soul cores, with full mod text grouped implicit/rune/enchant/explicit/corrupted, "
+                    "base, rarity, item level, quality, sockets, requirements and weapon base stats; skills = every "
+                    "skill group with active gem, supports, levels, quality, enabled flags, the weapon sets it is used "
+                    "with and the main skill; passives = ascendancy nodes, keystones and notables by name with "
+                    "their stats, weapon-set-only passives with totals, jewel sockets; stats = every number PoB "
+                    "exported (for the main skill); config = PoB configuration options; all = everything. Use it "
+                    "whenever you need a detail the system prompt doesn't have.",
+     "input_schema": {"type": "object", "properties": {
+         "section": {"type": "string", "enum": SHEET_SECTIONS, "description": "default all"}}}},
+    {"name": "pob_compare_item",
+     "description": "EXACT before/after numbers from Path of Building's own calculation engine, run on the player's "
+                    "build with ONE item put in ONE slot: DPS of the relevant skill(s) (for a weapon: the damage "
+                    "skills that use that weapon set, calculated with that set active; or the skill you name), "
+                    "effective HP, max hit taken, life/ES/mana, unreserved Spirit, armour/evasion, resistances and "
+                    "attributes, each as 'before → after (±%)'. Use it for every weapon, damage or EHP question and "
+                    "quote its numbers. Weapon set 2 is slot 'Weapon 1 Swap'. Item: listing_id from search_trade, or "
+                    "item text (in-game Ctrl+C or PoB item text). If it returns engine 'approximate scorer', PoB "
+                    "couldn't run: say so and do not give DPS or EHP numbers.",
+     "input_schema": {"type": "object", "properties": {
+         "slot": {"type": "string", "enum": NEEDS_SLOTS, "description": "PoB slot to put the item in"},
+         "listing_id": {"type": "string", "description": "a listing_id from search_trade in this chat"},
+         "item": {"type": "string", "description": "item text, if there's no listing_id"},
+         "skill": {"type": "string", "description": "skill to calculate, e.g. 'Oil Grenade'; default: the damage "
+                                                    "skills of that weapon set, or PoB's main skill"}},
+         "required": ["slot"]}},
     {"name": "search_trade",
      "description": "Runs a REAL search on the official PoE2 trade site through the user's signed-in PoeGoat window "
                     "(rate-limited, the same as clicking Search in Trade Finder), scores every listing 0-10 against "
@@ -46,7 +79,12 @@ TOOL_DEFS: List[Dict[str, Any]] = [
                    "description": "stat name -> minimum, e.g. {\"life\": 80, \"chaos_res\": 15}"},
          "max_price_ex": {"type": "number", "description": "budget in exalted orbs (exalted-equivalent); omit for no budget"},
          "instant_buyout": {"type": "boolean", "description": "only instant buyout (merchant) listings; default true"},
-         "top_n": {"type": "integer", "minimum": 1, "maximum": TOP_N_MAX, "description": "how many to return (default 5)"}},
+         "top_n": {"type": "integer", "minimum": 1, "maximum": TOP_N_MAX, "description": "how many to return (default 5)"},
+         "target_slot": {"type": "string", "enum": NEEDS_SLOTS,
+                         "description": "the equipped item to score against, e.g. 'Weapon 1 Swap' for a weapon "
+                                        "set 2 (swap) weapon, 'Ring 2'; default: chosen from the category"},
+         "pob_dps": {"type": "boolean", "description": "weapons only: also run Path of Building on the top results "
+                                                        "for the exact DPS change (slower; default false)"}},
          "required": ["slot"]}},
     {"name": "make_trade_link",
      "description": "Builds a prefilled trade-site search link (no request is made) for the same parameters as "
@@ -71,7 +109,10 @@ TOOL_DEFS: List[Dict[str, Any]] = [
                     "its exact shortfall (e.g. 'lightning 54%: needs +21'), per-change deltas, a 0-10 plan score "
                     "and fix suggestions naming slots that could carry the missing stat. MUST be called with the "
                     "whole set of changes before recommending anything that touches resistances, attributes or "
-                    "Spirit. Change forms: {\"slot\": \"Ring 1\", \"listing_id\": \"<id from search_trade>\"}; "
+                    "Spirit. Weapon set 2 slots ('Weapon 1 Swap') are checked on the character while that set is "
+                    "active (weapon_sets). When Path of Building's engine is available the result also has 'pob': "
+                    "exact DPS/EHP/res/attributes before → after for all item changes together; quote those. "
+                    "Change forms: {\"slot\": \"Ring 1\", \"listing_id\": \"<id from search_trade>\"}; "
                     "{\"slot\": \"Belt\", \"item\": \"<item text>\"}; {\"slot\": \"Amulet\", \"item\": null} (remove); "
                     "{\"slot\": \"Helmet\", \"rune_add\": \"+12% to Lightning Resistance\", \"rune_remove\": \"...\"}; "
                     "{\"stats\": {\"lightning_res\": 10}} for passives or other manual tweaks.",
@@ -99,8 +140,11 @@ def build_request(q: Dict[str, Any]) -> Dict[str, Any]:
         if not key:
             raise QueryError(f"unknown stat {k!r}; use one of {_STATS_DOC}")
         stats.append({"key": key, "min": None if v is None else float(v)})
-    return {"slot": slot, "stats": stats, "max_price": q.get("max_price_ex"), "currency": None,
-            "instant_only": q.get("instant_buyout", True) is not False, "rarity": "nonunique"}
+    out = {"slot": slot, "stats": stats, "max_price": q.get("max_price_ex"), "currency": None,
+           "instant_only": q.get("instant_buyout", True) is not False, "rarity": "nonunique"}
+    if q.get("target_slot"):
+        out["target_slot"] = str(q["target_slot"])
+    return out
 
 
 class ToolRunner:
@@ -153,7 +197,21 @@ class ToolRunner:
                 "reference_builds": sum(1 for r in ov.get("refs", []) if r.get("used")),
                 "quest_spirit_added": s.get("quest_spirit") or 0, "league": s.get("league"),
                 "currency": {"ex_per_divine": rates["divine"], "ex_per_chaos": rates["chaos"], "source": rates["source"]},
-                "stats_note": ov.get("stats_note")}, None
+                "stats_note": ov.get("stats_note"), "weapon_sets": self._weapon_sets(),
+                "pob_engine": self._pob().status().get("available")}, None
+
+    def _weapon_sets(self) -> List[Dict[str, Any]]:
+        prof = self.ctx.trade.profile()
+        if prof is None or getattr(self.ctx.trade.scorer, "mode", "") != "internal":
+            return []
+        p, m = prof["p"], self.ctx.trade.scorer.mod
+        out = []
+        for ws in p.weapon_sets():
+            weps = [f"{s}: {p.slots[s].label}" for s in (m.weapon_set_slot("Weapon 1", ws), m.weapon_set_slot("Weapon 2", ws))
+                    if p.slots.get(s)]
+            out.append({"set": ws, "weapons": weps, "skills": p.set_skills(ws),
+                        "pob_stats_are_for_this_set": ws == p.computed_weapon_set})
+        return out
 
     def _t_get_slot_needs(self, a, progress):
         ov = self.ctx.trade.character_overview()
@@ -162,7 +220,56 @@ class ToolRunner:
             if n["slot"] == slot:
                 return {"slot": slot, "current_item": n.get("current"), "current_mods": n.get("current_summary"),
                         "needs": n.get("lines")}, None
+        prof, sc = self.ctx.trade.profile(), self.ctx.trade.scorer
+        if prof is not None and slot in NEEDS_SLOTS and getattr(sc, "mode", "") == "internal":
+            it = prof["p"].slots.get(slot)
+            lines, _q = sc.mod.slot_needs(prof["p"], slot, prof.get("bench"))
+            return {"slot": slot, "current_item": it.label if it else None,
+                    "current_mods": it.summary(6) if it else "", "needs": lines}, None
         return {"error": f"no data for slot {slot!r}", "slots": [n["slot"] for n in ov.get("needs", [])]}, None
+
+    def _pob(self):
+        svc = getattr(self.ctx, "pob", None)
+        if svc is None:
+            from ..pobcompare import PobService
+            svc = self.ctx.pob = PobService(self.ctx.trade)
+        return svc
+
+    def _t_get_character_detail(self, a, progress):
+        section = str(a.get("section") or "all").lower()
+        if section not in SHEET_SECTIONS:
+            return {"error": f"unknown section {section!r}; use one of {', '.join(SHEET_SECTIONS)}"}, None
+        t = self.ctx.trade
+        prof = t.profile()
+        if prof is None:
+            return {"error": "no_build", "message": "No build yet: ask the user to paste their PoB code."}, None
+        progress("Reading your character…")
+        text = t.scorer.character_sheet_text(prof, section)
+        if text is None:
+            return {"error": "the scorer isn't available, so the character sheet can't be read"}, None
+        out = {"section": section, "sheet": text}
+        if t.settings().get("last_sync_source") == "account":
+            out["note"] = ("Gear was synced from the account after the PoB import; this sheet shows the PoB export's "
+                           "items, stats and skills.")
+        return out, None
+
+    def _t_pob_compare_item(self, a, progress):
+        slot = a.get("slot")
+        if not slot:
+            return {"error": "slot is required"}, None
+        if not a.get("listing_id") and not a.get("item"):
+            return {"error": "give listing_id (from search_trade) or item text"}, None
+        progress("Calculating in Path of Building…")
+        try:
+            r = self._pob().compare_item(slot, item=a.get("item"), listing_id=a.get("listing_id"),
+                                         skill=a.get("skill") or None)
+        except ValueError as e:
+            return {"error": str(e)}, None
+        card = None
+        if r.get("damage"):
+            card = {"type": "pob_compare", "slot": r.get("slot"), "candidate": r.get("candidate"),
+                    "replaces": r.get("replaces"), "damage": r["damage"], "defence": r.get("defence_and_attributes")}
+        return r, card
 
     def _signed_in(self) -> bool:
         sh = getattr(self.ctx, "shell", None)
@@ -191,16 +298,25 @@ class ToolRunner:
         res = self.ctx.trade.run_search(req, lambda m, w=None: progress(m), token=token,
                                         max_results=FIRST_PAGE)
         rows = res["rows"][:top]
+        pob_note = None
+        if a.get("pob_dps") or self.ctx.trade.settings().get("pob_listing_dps"):
+            progress("Checking weapon DPS in Path of Building…")
+            try:
+                self._pob().annotate_rows(rows, limit=top)
+            except Exception as e:                    # the search results still count
+                pob_note = f"Path of Building DPS check failed: {e}"
         out = [{"listing_id": r["listing_id"], "name": r["name"] or r["base"], "base": r["base"],
                 "score": r["score"], "verdict": r["verdict"], "summary": r["summary"],
                 "reasons": r["reasons"][:6], "price": f"{r['price_amount']} {r['price_currency']}",
                 "price_ex": None if r["price_ex"] is None else round(r["price_ex"], 1),
                 "scored_against": r["scored_slot"], "replaces": r.get("replaces"), "mods": r["mods"][:10],
-                "open_link": r["open_link"]}
+                "open_link": r["open_link"], **({"pob": r["pob"]} if r.get("pob") else {})}
                for r in rows]
         card = {"type": "listings", "title": f"{SLOTS[req['slot']].label}: {len(rows)} best of {res['total']}",
                 "rows": rows, "link": res["link"]}
         extra: Dict[str, Any] = {"searches_left": MAX_SEARCHES - self.searches}
+        if pob_note:
+            extra["pob_note"] = pob_note
         if not res["total"]:
             extra["zero_results"] = {"note": "No listing matches all filters. Loosen ONE of these (most likely "
                                              "culprit first) or drop it, then search again.",
@@ -271,6 +387,14 @@ class ToolRunner:
                "fixes": [{"violation": f["violation"], "slots": [s["text"] for s in f["slots"]], "other": f["other"]}
                          for f in r["fixes"]],
                "reasons": r["reasons"][:8], "notes": r["notes"]}
+        if r.get("weapon_sets"):
+            out["weapon_sets"] = [{"set": w["set"], "ok": w["ok"], "skills": w["skills"], "delta": w["delta"],
+                                   "note": w["note"]} for w in r["weapon_sets"]]
+        progress("Calculating the plan in Path of Building…")
+        try:
+            out["pob"] = self._pob().plan_numbers(expanded)
+        except Exception as e:
+            out["pob"] = {"available": False, "note": f"Path of Building couldn't run ({e}); approximate numbers only"}
         card = {"type": "plan", "ok": r["ok"], "score": r["score"], "sheet": sheet,
                 "violations": out["violations"], "changes": out["changes"]}
         return out, card

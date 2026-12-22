@@ -36,12 +36,15 @@ class AppContext:
     keys: Any = None                  # assistant.keystore.KeyStore (Ask Claude API key)
     claude: Any = None                # assistant.chat.ChatSession (one conversation per session)
     shell: Any = None
+    pob: Any = None                   # pobcompare.PobService (Path of Building's engine, headless)
     demo: bool = False
     extra: Dict[str, Any] = field(default_factory=dict)
 
     def close(self) -> None:
         """Release the database and log file. Safe to call more than once."""
         try:
+            if self.pob is not None:
+                self.pob.engine.stop()
             self.storage.close()
         finally:
             applog.shutdown()
@@ -68,4 +71,6 @@ def build_context(transport: Transport, data_dir: Optional[Path] = None, *, demo
     keys = keystore or KeyStore(d)
     ctx = AppContext(storage=storage, trade=trade, prices=prices, scorer=sc, updater=updater, demo=demo, keys=keys)
     ctx.claude = ChatSession(ctx, ClaudeClient(keys.get, opener=claude_opener), keys.get)
+    from .pobcompare import PobService
+    ctx.pob = PobService(trade)               # starts LuaJIT only when first asked for a number
     return ctx

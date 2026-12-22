@@ -1,8 +1,11 @@
 # Builds the PoeGoat Windows installer. Used by .github/workflows/release.yml and ci.yml
 # (you don't need to run it yourself). Steps:
-#   1. PyInstaller (onedir)               -> app\dist\PoeGoat\PoeGoat.exe
+#   0. Path of Building + LuaJIT          -> app\vendor\pob (scripts/fetch_pob.py; pinned commits; skipped
+#                                            if already fetched, e.g. by the workflow's own step)
+#   1. PyInstaller (onedir)               -> app\dist\PoeGoat\PoeGoat.exe (+ _internal\pob)
 #   2. bundle content check                (no demo/personal data, nothing missing)
-#   3. packaged self-test                  (PoeGoat.exe --self-test, headless)
+#   3. packaged self-test                  (PoeGoat.exe --self-test, headless; runs Path of Building on the
+#                                            demo build from this checkout, which is not bundled)
 #   4. Inno Setup                          -> dist-installer\PoeGoat-Setup-X.Y.Z.exe
 #   5. SHA256SUMS.txt                      (the in-app updater verifies downloads against it)
 #   6. install smoke test (optional)       silent per-user install, Start-menu shortcut, self-test, uninstall
@@ -15,6 +18,14 @@ $root = Resolve-Path "$PSScriptRoot\.."
 Set-Location $root
 $version = (python scripts/bump_version.py --print).Trim()
 Write-Host "Building PoeGoat $version for $Repo"
+
+# 0. Path of Building (exact DPS/EHP) + LuaJIT, pinned in scripts/fetch_pob.py
+if (-not (Test-Path "app\vendor\pob\pob.json") -or -not (Test-Path "app\vendor\pob\bin\luajit.exe")) {
+  python scripts/fetch_pob.py
+  if ($LASTEXITCODE -ne 0) { throw "Fetching Path of Building / building LuaJIT failed" }
+}
+$env:POEGOAT_REQUIRE_POB = "1"
+$demoBuild = Join-Path $root "app\tradefinder_app\demo\build9.xml"
 
 # 1. PyInstaller
 Push-Location app
@@ -30,7 +41,7 @@ function Invoke-SelfTest([string]$exe) {
   $out = Join-Path $env:RUNNER_TEMP ("selftest-" + [guid]::NewGuid() + ".json")
   if (-not $env:RUNNER_TEMP) { $out = Join-Path $env:TEMP ("selftest-" + [guid]::NewGuid() + ".json") }
   # PoeGoat.exe is a GUI app (no console): run it and read the report file it writes.
-  $p = Start-Process -FilePath $exe -ArgumentList @("--self-test", "`"$out`"") -Wait -PassThru
+  $p = Start-Process -FilePath $exe -ArgumentList @("--self-test", "`"$out`"", "--self-test-build", "`"$demoBuild`"") -Wait -PassThru
   if (Test-Path $out) { Get-Content $out | Write-Host }
   if ($p.ExitCode -ne 0) { throw "Self-test of $exe failed (exit $($p.ExitCode))" }
 }

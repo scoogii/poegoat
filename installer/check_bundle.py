@@ -13,6 +13,10 @@ bad = sorted(f for f, l in zip(files, low) if any(x in "/" + l for x in FORBIDDE
 exe = "PoeGoat.exe" if sys.platform == "win32" else "PoeGoat"
 need = [exe, "bases.json", "tradefinder_app/ui/web/index.html", "tradefinder_app/ui/web/app.js", "tradefinder_app/ui/web/filters.js",
         "tradefinder_app/ui/web/tooltip.html", "tradefinder_app/ui/poegoat.ico"]
+# character sheet data and Path of Building (scripts/fetch_pob.py -> app/vendor/pob -> _internal/pob)
+need += ["tree_nodes.json", "pob_bases.json", "tradefinder_app/pob_driver.lua", "pob/src/HeadlessWrapper.lua",
+         "pob/src/TreeData/1_0/tree.lua", "pob/runtime/lua/dkjson.lua", "pob/LICENSE.md",
+         "pob/bin/" + ("luajit.exe" if sys.platform == "win32" else "luajit")]
 missing = [n for n in need if not any(f.endswith(n) for f in files)]
 size = sum((root / f).stat().st_size for f in files) / 1e6
 print(f"{len(files)} files, {size:.1f} MB in {root}")

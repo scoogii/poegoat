@@ -428,3 +428,8 @@ def parse_request_text(text: str, base: Optional[SearchRequest] = None) -> Tuple
     if leftovers:
         notes.append("Ignored: " + ", ".join(dict.fromkeys(leftovers)))
     return req, notes
+
+
+# Weapon set 2 (v0.4.4): a search can be scored against the swap weapons too ("Weapon set 2" in Fill from
+# my build, Ask Claude's search_trade target_slot). Kept here, apart from the constant, to merge cleanly.
+TARGET_SLOTS.update({"Weapon 1 Swap", "Weapon 2 Swap"})

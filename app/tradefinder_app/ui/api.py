@@ -320,6 +320,10 @@ class Api:
                 "settings": safe, "logs": str(applog.logs_dir() or "")}
         last = (applog.logs_dir() / "last_fetch.json") if applog.logs_dir() else None
         info["last_fetch_saved"] = bool(last and last.is_file())
+        if getattr(c, "pob", None) is not None:          # no paths: they contain the Windows user name
+            st = c.pob.status()
+            info["pob_engine"] = {k: st.get(k) for k in ("available", "missing", "running", "version", "last_error",
+                                                         "starts", "calcs")}
         text = "PoeGoat diagnostics\n" + json.dumps(info, indent=1, default=str) + "\n\n--- last log lines ---\n" + applog.tail(150)
         return applog.scrub(text)
 
@@ -333,3 +337,18 @@ class Api:
     def _m_open_releases(self) -> str:
         webbrowser.open(f"https://github.com/{GITHUB_REPO}/releases/latest")
         return "Opened the download page in your browser"
+
+    # ------------------------------------------------------------------ v0.4.4: character sheet, Path of Building
+    def _m_character_sheet(self, section: str = "all") -> Dict[str, Any]:
+        """The full character sheet (items in every slot incl. weapon set 2, skills, passives, stats, config)."""
+        prof = self._ctx.trade.profile()
+        sheet = self._ctx.scorer.character_sheet(prof, section) if prof is not None else None
+        return {"has_build": prof is not None, "sheet": sheet}
+
+    def _m_pob_listing_dps(self, listing_id: str, slot: Any = None) -> Dict[str, Any]:
+        """Opt-in exact DPS change of one weapon listing from the last search (Path of Building headless)."""
+        return self._ctx.pob.listing_dps(listing_id, slot)
+
+    def _m_pob_status(self) -> Dict[str, Any]:
+        st = self._ctx.pob.status()
+        return {k: st.get(k) for k in ("available", "missing", "running", "version", "last_error")}
