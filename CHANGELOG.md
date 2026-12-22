@@ -3,6 +3,11 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.4.8
+
+**Fixed**
+- **Missing reference medians.** Key stats showed no reference median for Mana, Combined DPS and fire / cold / lightning res, because only the stats the scorer uses were compared. Every row now shows the median of your reference builds (with its bar and colour).
+
 ## v0.4.7
 
 **Fixed**

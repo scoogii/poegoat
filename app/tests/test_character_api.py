@@ -102,6 +102,13 @@ class ApiTests(unittest.TestCase):
         ch = self.api.call("character")["data"]
         self.assertEqual(ch["character_name"], "GemlingGrenadier")
         self.assertEqual(len(ch["refs"]), 3)
+        if any(r["used"] for r in ch["refs"]):
+            # every row with a value gets a reference median, not only the scorer's benchmark stats
+            missing = [s["key"] for s in ch["stats"] if s["value"] is not None and s["bench"] is None
+                       and s["key"] != "EnergyShield"]
+            self.assertEqual(missing, [])
+            for k in ("Mana", "CombinedDPS", "FireResist", "ColdResist", "LightningResist"):
+                self.assertIsNotNone(next(s for s in ch["stats"] if s["key"] == k)["bench"], k)
 
     def test_add_reference(self):
         ctx = build_demo_context(Path(tempfile.mkdtemp()))
