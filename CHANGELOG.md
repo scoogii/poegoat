@@ -3,6 +3,13 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.4.10
+
+**Fixed**
+- **No more scrollbars while Claude answers.** The Ask Claude page was sized a few pixels too tall, so the whole window grew horizontal and vertical scrollbars while an answer streamed in. The chat now fills the window exactly and only the conversation scrolls. Spinners and long unbroken text can't widen it any more.
+- **Scroll up while Claude is answering.** The chat used to pull you back to the bottom every time new text arrived. Now it only follows the answer while you're at the bottom: scroll up to read earlier messages and it stays where you are, with a **Jump to latest** button to get back. Sending a question or opening a chat still takes you to the bottom.
+- Shorter placeholder in the question box, so it no longer shows its own scrollbar in a small window.
+
 ## v0.4.9
 
 **New**

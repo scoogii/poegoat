@@ -666,3 +666,16 @@ details.override[open] summary{color:var(--text)}
 .chat-img{max-width:260px;max-height:180px;border-radius:8px;border:1px solid rgba(201,164,92,.3);cursor:zoom-in;display:block}
 .chat-img.big{position:fixed;inset:0;margin:auto;max-width:92vw;max-height:92vh;z-index:1000;cursor:zoom-out;box-shadow:0 0 0 100vmax rgba(0,0,0,.75)}
 .chat-imgs:last-child{margin-bottom:0}
+/* v0.4.10: Ask Claude fills the page instead of guessing its height (calc(100vh - 120px) came out a few px
+   too tall in WebView2, so the whole page grew scrollbars while an answer streamed). Only the chat log scrolls. */
+body[data-page="claude"] #content{overflow:hidden;display:flex;flex-direction:column;padding-bottom:16px}
+body[data-page="claude"] #page-claude{flex:1;min-height:0;width:100%;max-width:none;height:auto}
+.chat-wrap{height:100%}
+.chat-log{overflow-x:hidden;scrollbar-gutter:stable;overflow-anchor:none;position:relative}
+.chat-log .bubble{overflow-wrap:anywhere}
+.chat-log .md-table,.chat-log .md pre{overflow-wrap:normal}
+.chat-status,.tool{overflow:clip}                     /* a spinning spinner never adds scrollable overflow */
+.chat-main{position:relative;display:flex;flex-direction:column;flex:1;min-height:0}
+.chat-jump{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);z-index:2;border-radius:999px;padding:5px 14px;font-size:12.5px;
+  background:var(--panel2);border:1px solid var(--line2);color:var(--text);cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.4)}
+.chat-jump:hover{border-color:var(--gold);color:var(--gold2)}
