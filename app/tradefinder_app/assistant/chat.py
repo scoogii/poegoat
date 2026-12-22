@@ -11,6 +11,8 @@ so Claude always ends with a recommendation, or the UI says it stopped early.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import copy
 import datetime as _dt
 import json
@@ -27,6 +29,51 @@ MAX_STEPS = 12
 MAX_TOKENS = 8000
 FINAL_NUDGE = ("(PoeGoat: {why} Answer the question now in words, from what you already have: a short summary "
                "and a concrete recommendation. Do not call tools.)")
+# Pasted / dropped screenshots (v0.4.9). The page shrinks them before sending; these are backstops.
+IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+MAX_IMAGES = 5                      # per question
+MAX_IMAGE_BYTES = 5 * 1024 * 1024   # the API's per-image limit (decoded)
+
+
+def clean_images(images: Any) -> List[Dict[str, str]]:
+    """Validate images from the page: [{"media_type": "image/png", "data": "<base64>"}] (a data: URL in
+    "data" is accepted too). Raises ValueError with a message for the user."""
+    out: List[Dict[str, str]] = []
+    for im in images or []:
+        if not isinstance(im, dict):
+            raise ValueError("That attachment isn't an image.")
+        data, mt = str(im.get("data") or ""), str(im.get("media_type") or "").lower()
+        if data.startswith("data:"):
+            head, _, data = data.partition(",")
+            mt = mt or head[5:].split(";")[0].lower()
+        if mt == "image/jpg":
+            mt = "image/jpeg"
+        if mt not in IMAGE_TYPES:
+            raise ValueError("Only PNG, JPEG, WebP or GIF images can be sent to Claude.")
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("That image couldn't be read. Try copying it again.")
+        if not raw:
+            raise ValueError("That image is empty.")
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise ValueError("That image is too large (over 5 MB). Try a smaller screenshot.")
+        out.append({"media_type": mt, "data": base64.b64encode(raw).decode("ascii")})
+    if len(out) > MAX_IMAGES:
+        raise ValueError(f"At most {MAX_IMAGES} images per question.")
+    return out
+
+
+def user_content(text: str, images: List[Dict[str, str]]) -> Any:
+    """The API content of a question: plain text, or the images first, then the text."""
+    if not images:
+        return text
+    blocks: List[Dict[str, Any]] = [{"type": "image", "source": {"type": "base64", "media_type": im["media_type"],
+                                                               "data": im["data"]}} for im in images]
+    blocks.append({"type": "text", "text": text or "(See the attached screenshot.)"})
+    return blocks
+
+
 STOPPED_EARLY = ("Claude stopped early without a final answer. Ask it to \"sum up what you found\", or ask a "
                  "narrower question.")
 
@@ -86,6 +133,10 @@ nodes to add and remove before recommending a respec, and quote its Path of Buil
 cost gold in PoE2 (the game shows the amount; say it's an estimate). Never claim a respec helps without those \
 numbers; if simulate_respec reports errors (not connected, orphans, too many points), fix the plan and simulate \
 again.
+- SCREENSHOTS: the user may paste screenshots (an item tooltip, a trade listing, the passive tree, an error). Read \
+the item's name, base and every mod line from the image, say briefly what you read, then use the tools as usual \
+(pob_compare_item for damage/EHP, price_check or search_trade for value). If a number is unreadable, say so \
+instead of guessing.
 - You can't buy anything and must never say or imply that you bought, reserved, whispered or traded. Buying is \
 always the user's own click: they open the listing with "Open on trade site" and click Travel to Hideout \
 themselves.
@@ -198,22 +249,27 @@ class ChatSession:
         return SYSTEM_TEMPLATE.format(today=self.today(), league=s.get("league"), max_searches=MAX_SEARCHES,
                                       profile=profile_summary(self.ctx.trade))
 
-    def send(self, text: str) -> Dict[str, Any]:
+    def send(self, text: str, images: Any = None) -> Dict[str, Any]:
         text = (text or "").strip()
-        if not text:
+        imgs = clean_images(images)
+        if not text and not imgs:
             raise ValueError("Type a question first.")
         with self._lock:
             if self.busy:
                 raise ValueError("Claude is still answering. Wait, or press Stop.")
             self.busy, self.status = True, "Thinking…"
             self._cancel.clear()
-            self.ui.append({"role": "user", "parts": [{"type": "text", "text": text}]})
+            parts: List[Dict[str, Any]] = [{"type": "image", "media_type": im["media_type"], "data": im["data"]}
+                                           for im in imgs]
+            if text:
+                parts.append({"type": "text", "text": text})
+            self.ui.append({"role": "user", "parts": parts})
             self.ui.append({"role": "assistant", "parts": []})
             self._bump()
         if self.run_async:
-            threading.Thread(target=self._run, args=(text,), daemon=True, name="ask-claude").start()
+            threading.Thread(target=self._run, args=(user_content(text, imgs),), daemon=True, name="ask-claude").start()
         else:
-            self._run(text)
+            self._run(user_content(text, imgs))
         return self.poll()
 
     def stop(self) -> Dict[str, Any]:
@@ -256,8 +312,9 @@ class ChatSession:
         if not self.saving() or not self.ui:
             return
         if not self.title:
-            first = next((p.get("text", "") for m in self.ui if m["role"] == "user" for p in m["parts"]), "")
-            self.title = make_title(first)
+            first = next((p.get("text", "") for m in self.ui if m["role"] == "user" for p in m["parts"]
+                          if p.get("type", "text") == "text"), "")
+            self.title = make_title(first) if first else "Screenshot"
         try:
             self.chat_id = self.ctx.storage.save_chat(self.chat_id, redact(self.title, self.key()),
                                                       self._redacted(strip_old_thinking(self.api_messages)),
@@ -327,13 +384,14 @@ class ChatSession:
             self.status = s
             self._bump()
 
-    def _run(self, text: str) -> None:
+    def _run(self, text: Any) -> None:
+        """`text` is the question's API content: a string, or image blocks followed by a text block."""
         self._run_gen = self.gen
         snapshot = list(self.api_messages)
         # Earlier turns go back WITHOUT their thinking blocks: their signatures are bound to the exact
         # conversation they came from, and the system prompt changes when the build is synced, the model
         # is switched or a question ended early. The API accepts past turns without thinking.
-        msgs = strip_old_thinking(snapshot) + [{"role": "user", "content": text}]
+        msgs = strip_old_thinking(snapshot) + [{"role": "user", "content": copy.deepcopy(text)}]
         system = self.system_prompt()
         if hasattr(self.tools, "begin_question"):
             self.tools.begin_question()                   # resets the per-question search budget

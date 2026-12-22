@@ -456,6 +456,55 @@ class SearchTradeUniques(unittest.TestCase):
         self.assertEqual(req["base_type"], "Trarthan Cannon")
 
 
+PNG_1PX = base64.b64encode(bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+    "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")).decode()
+
+
+class PastedImages(unittest.TestCase):
+    """Screenshots pasted into Ask Claude (v0.4.9)."""
+
+    def test_image_goes_first_then_text(self):
+        ctx, fake = demo(lambda body, n: turn("That's a Brood Core."))
+        st = Api(ctx).call("chat_send", {"text": "what is this worth?",
+                                         "images": [{"media_type": "image/png", "data": PNG_1PX}]})
+        self.assertTrue(st["ok"], st)
+        content = fake.requests[0]["body"]["messages"][0]["content"]
+        self.assertEqual(content[0], {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                                                  "data": PNG_1PX}})
+        self.assertEqual(content[1], {"type": "text", "text": "what is this worth?"})
+        user = st["data"]["messages"][0]
+        self.assertEqual([p["type"] for p in user["parts"]], ["image", "text"])
+        # the next question resends the screenshot as part of the history
+        Api(ctx).call("chat_send", {"text": "and now?"})
+        self.assertEqual(fake.requests[1]["body"]["messages"][0]["content"][0]["type"], "image")
+        ctx.close()
+
+    def test_image_only_and_data_url(self):
+        ctx, fake = demo(lambda body, n: turn("ok"))
+        st = Api(ctx).call("chat_send", {"images": [{"data": "data:image/png;base64," + PNG_1PX}]})
+        self.assertTrue(st["ok"], st)
+        content = fake.requests[0]["body"]["messages"][0]["content"]
+        self.assertEqual(content[0]["source"]["media_type"], "image/png")
+        self.assertEqual(content[1]["type"], "text")
+        self.assertEqual(st["data"]["title"], "Screenshot")
+        chats = Api(ctx).call("chat_list")["data"]["chats"]
+        opened = Api(ctx).call("chat_open", {"chat_id": chats[0]["id"]})["data"]
+        self.assertEqual(opened["messages"][0]["parts"][0]["data"], PNG_1PX)   # saved chats keep the screenshot
+        ctx.close()
+
+    def test_bad_images_are_refused(self):
+        ctx, fake = demo(lambda body, n: turn("ok"))
+        api = Api(ctx)
+        for imgs in ([{"media_type": "image/bmp", "data": PNG_1PX}], [{"media_type": "image/png", "data": "!!notb64"}],
+                     [{"media_type": "image/png", "data": PNG_1PX}] * 6):
+            r = api.call("chat_send", {"text": "x", "images": imgs})
+            self.assertFalse(r["ok"]); self.assertEqual(r["kind"], "input")
+        self.assertEqual(fake.requests, [])
+        self.assertFalse(api.call("chat_send", {"text": "", "images": []})["ok"])
+        ctx.close()
+
+
 class OldThinkingStripped(unittest.TestCase):
     """Past turns are sent without thinking blocks (signature bound to a different conversation, v0.4.4)."""
 
