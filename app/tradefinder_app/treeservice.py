@@ -122,8 +122,8 @@ class TreeService:
                 raise TreeError(f"no snapshot {sid}")
             if not snap.get("code"):
                 raise TreeError(f"snapshot {sid} was saved before v0.4.6 and has no build to compare")
-            when = time.strftime("%Y-%m-%d", time.localtime(snap["created_at"]))
-            return pob.decode(snap["code"]), f"Snapshot {sid} ({when}, L{snap.get('level') or '?'})"
+            when = time.strftime("%d %b", time.localtime(snap["created_at"])).lstrip("0")
+            return pob.decode(snap["code"]), f"Snapshot {when} (L{snap.get('level') or '?'})"
         try:
             xml = pob.decode(r)
         except pob.PobError as e:
@@ -544,10 +544,11 @@ class TreeService:
         big_rem = [t.info(n, spec) for n in rem if t.is_big(n)]
         v = s["validation"]
         title = "Add " + " + ".join(n["name"] for n in big_add)
-        if big_rem:
-            title += ", drop " + " + ".join(n["name"] for n in big_rem)
-        elif rem:
-            title += f", drop {len(rem)} small passive{'s' if len(rem) != 1 else ''}"
+        drop = (" + ".join(n["name"] for n in big_rem) if len(big_rem) <= 2 else
+                f"{len(big_rem)} notables") if big_rem else (f"{len(rem)} small passive{'s' if len(rem) != 1 else ''}"
+                                                            if rem else "")
+        if drop:
+            title += f", drop {drop}"
         return {"title": title, "add": [t.info(n, spec) for n in add], "remove": [t.info(n, spec) for n in rem],
                 "add_ids": list(add), "remove_ids": list(rem),
                 "add_names": [t.name(n) for n in add], "remove_names": [t.name(n) for n in rem],

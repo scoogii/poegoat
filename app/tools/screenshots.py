@@ -57,6 +57,37 @@ def trade_shots(page, ctx, url, sfx):
     page.click("#btn-filters")
 
 
+def tree_shots(page, ctx, url, sfx):
+    """v0.4.6 Character tabs: Passive tree, Compare (vs a reference build, with PoB respec suggestions when
+    Path of Building is available), and the snapshots diff."""
+    shot = lambda name: page.screenshot(path=str(OUT / f"{name}{sfx}.png"))
+    page.goto(url + "#character"); page.wait_for_selector(".hero"); time.sleep(0.3)
+    page.click('[data-ctab="tree"]'); page.wait_for_selector(".areas"); time.sleep(0.4)
+    clean(page); shot("11-character-passive-tree")
+    page.click('[data-ctab="compare"]'); page.wait_for_selector("#cmp-other"); time.sleep(0.3)
+    refs = page.evaluate("[...document.querySelectorAll('#cmp-other option')].map(o => o.value).filter(v => v.startsWith('ref:'))")
+    page.select_option("#cmp-other", refs[-1]); page.click("#cmp-go")
+    page.wait_for_selector(".diff-head", timeout=60000); time.sleep(0.5)
+    clean(page); shot("12-compare")
+    page.evaluate("document.querySelector('.diff-stats').scrollIntoView({block: 'start'})"); time.sleep(0.3)
+    shot("12a-compare-stats-skills")
+    if ctx.pob.engine.available:
+        page.evaluate("document.querySelector('.diff-head').scrollIntoView({block: 'start'})")
+        page.click("#copy-pob"); page.wait_for_selector(".respec-card", timeout=240000); time.sleep(0.5)
+        page.evaluate("document.querySelector('.diff-head').scrollIntoView({block: 'start'})"); time.sleep(0.3)
+        clean(page); shot("12b-compare-respec-suggestions")
+    # snapshots: tick the oldest and the newest, compare
+    page.evaluate("document.querySelector('#content').scrollTo(0, 0)")
+    boxes = page.locator("[data-snap]:not([disabled])")
+    n = boxes.count()
+    if n >= 2:
+        boxes.nth(0).check(); boxes.nth(n - 1).check(); page.click("#cmp-snaps")
+        page.wait_for_function("document.querySelector('.diff-head h2') && document.querySelector('.diff-head h2').textContent.includes('Snapshot')", timeout=60000)
+        time.sleep(0.4); page.evaluate("document.querySelector('#content').scrollTo(0, 0)"); clean(page)
+        shot("13-snapshots-diff")
+    page.click('[data-ctab="overview"]'); page.wait_for_selector(".hero")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--chrome", default=shutil.which("google-chrome") or shutil.which("chromium"))
@@ -121,6 +152,19 @@ def main():
         time.sleep(0.4); page.evaluate("document.querySelectorAll('.toast').forEach(t=>t.remove())")
         page.evaluate("document.querySelector('#chat-log').scrollTo(0, 0)"); time.sleep(0.2); shot("09-ask-claude")
         page.evaluate("document.querySelector('#chat-log').scrollTo(0, 99999)"); time.sleep(0.2); shot("09b-ask-claude-plan")
+
+        # v0.4.6: saved chats list + mic button (the demo shows the mic; it only presses Win+H on Windows)
+        page.evaluate("document.querySelector('#chat-log').scrollTo(0, 0)"); time.sleep(0.2)
+        page.wait_for_selector("#cl-items .cl-item"); time.sleep(0.3); shot("09c-ask-claude-chats")
+        small = browser.new_page(viewport={"width": 1000, "height": 860}, device_scale_factor=1)
+        small.goto(url + "#claude"); small.wait_for_selector("#cl-items .cl-item"); time.sleep(0.4)
+        small.click('#cl-items [data-open]'); time.sleep(0.5)
+        small.screenshot(path=str(OUT / "09c-ask-claude-chats-narrow.png"))
+        small.close()
+        tree_shots(page, ctx, url, "")
+        small = browser.new_page(viewport={"width": 1000, "height": 860}, device_scale_factor=1)
+        tree_shots(small, ctx, url, "-narrow")
+        small.close()
 
         # Setup prompt when there is no key
         page.evaluate("backend.call('claude_remove_key')")

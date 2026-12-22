@@ -474,9 +474,9 @@ def refund_cost(points: int) -> Dict[str, Any]:
     """What refunding costs in PoE2 1.0: gold at the Hooded One, scaling with level; the game shows the exact
     amount before you confirm. PoeGoat can't compute the gold, so it reports the points (an estimate)."""
     return {"points": points,
-            "text": (f"{points} refunded point{'s' if points != 1 else ''}: PoE2 refunds passives for gold at the "
-                     "Hooded One (cost scales with your level; the game shows the exact amount). No Orbs of Regret "
-                     "needed in 1.0 as far as PoeGoat knows: treat this as an estimate.") if points else
+            "text": (f"{points} refunded point{'s' if points != 1 else ''}. PoE2 refunds passives for gold at the "
+                     "Hooded One; the cost grows with your level and the game shows it before you confirm. PoeGoat "
+                     "can't see that amount, so treat the point count as the estimate.") if points else
                     "nothing to refund"}
 
 
