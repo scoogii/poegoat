@@ -3,6 +3,12 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.4.7
+
+**Fixed**
+- **Key stats colours.** Every value in Character → Key stats showed green, even when it was behind the reference builds. Now plain text means fine, orange means clearly behind the reference median (more than 10%), green means ahead of it, and red still means a real problem (uncapped resistance, unmet attribute requirement, Spirit over-reserved).
+- **Where the numbers come from.** The note under Key stats now says the numbers come from the PoB code you last pasted into PoeGoat, not from the build file saved in Path of Building, so a gear change you haven't synced (or haven't saved in PoB) no longer looks like a wrong number.
+
 ## v0.4.6
 
 **New**

@@ -171,14 +171,18 @@ async function renderCharacter(force){
   $$('[data-delref]', el).forEach(b => b.onclick = async () => { try { S.character = await backend.call('remove_reference', {name: b.dataset.delref}); renderCharacter(); toast('Reference removed', b.dataset.delref, 'ok', 3000); } catch (e) { toast('Could not remove', e.message, 'error'); } });
 }
 function focusSetting(id){ const x = $('#' + id); if (!x) return; x.scrollIntoView({block: 'center'}); x.focus(); x.closest('.field')?.classList.add('flash'); setTimeout(() => x.closest('.field')?.classList.remove('flash'), 1600); }
+const CAPPED_STATS = new Set(['FireResist', 'ColdResist', 'LightningResist', 'Spirit']);   // judged by cap / budget, not by the median
 function statRow(s, withRefs = true){
-  const unit = s.unit || ''; let val = fmt(s.value, 0) + unit, cls = 'v-ok';
+  // No class = plain text. Colours mean something: red = broken (uncapped res, unmet requirement, Spirit over-reserved),
+  // orange = clearly behind the reference median, green = clearly ahead of it.
+  const unit = s.unit || ''; let val = fmt(s.value, 0) + unit, cls = '';
   if (['FireResist','ColdResist','LightningResist'].includes(s.key)) { if (s.value < 75) cls = 'v-bad'; if (s.overcap) val += ` <span class="dim">(+${fmt(s.overcap)})</span>`; }
   if (s.key === 'ChaosResist' && s.value < 30) cls = s.value < 0 ? 'v-bad' : 'v-warn';
   if (s.req != null) { if (s.value < s.req) cls = 'v-bad'; val += ` <span class="dim">/ ${fmt(s.req)}</span>`; }
   if (s.key === 'Spirit' && s.unreserved != null) { if (s.unreserved < 0) cls = 'v-bad'; val += ` <span class="dim">(${fmt(s.unreserved)} free${s.bonus ? `, incl. +${fmt(s.bonus)} quest` : ''})</span>`; }
   let bar = '', bench = '—';
   if (s.bench != null && s.bench > 0) { bench = fmt(s.bench, 0) + unit; const r = s.value / s.bench, pct = Math.max(4, Math.min(100, r * 100));
+    if (!cls && !CAPPED_STATS.has(s.key) && s.req == null) cls = r < .9 ? 'v-warn' : r > 1.05 ? 'v-ok' : '';
     bar = `<div class="bench-bar ${r < .95 ? 'behind' : r > 1.05 ? 'ahead' : ''}" title="${Math.round(r*100)}% of median"><i style="width:${pct}%"></i></div>`; }
   return `<tr><td>${esc(s.label)}</td><td class="${cls}">${val}</td>${withRefs ? `<td>${bench}</td><td class="bar">${bar}</td>` : ''}</tr>`;
 }

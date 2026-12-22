@@ -394,7 +394,8 @@ class TradeFinderService:
                    "quest_spirit": s.get("quest_spirit") or 0,
                    "stats_note": ("Gear synced from your account; DPS, EHP, resists and attributes are from your "
                                   "last PoB import." if s.get("last_sync_source") == "account" else
-                                  "All numbers from your PoB import."),
+                                  ("All numbers come from the PoB code you last pasted into PoeGoat, not from the build file "
+                                   "saved in Path of Building. Changed gear since? Sync character with a fresh code.")),
                    "snapshots": self.storage.snapshots(10), "scorer": self.scorer.status()})
         return ov
 
