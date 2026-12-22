@@ -18,6 +18,7 @@ Resolution order (mode):
 """
 from __future__ import annotations
 
+import statistics
 import hashlib
 import importlib
 import os
@@ -223,11 +224,11 @@ import shutil as _shutil
 OVERVIEW_STATS = [
     # key, label, unit, benchmark key (scorer BENCH_STATS) or None
     ("Life", "Life", "", "Life"), ("EnergyShield", "Energy Shield", "", "EnergyShield"),
-    ("Mana", "Mana", "", None), ("TotalEHP", "Effective HP", "", "TotalEHP"),
+    ("Mana", "Mana", "", "Mana"), ("TotalEHP", "Effective HP", "", "TotalEHP"),
     ("PhysicalMaximumHitTaken", "Max phys hit", "", "PhysicalMaximumHitTaken"),
-    ("Armour", "Armour", "", "Armour"), ("CombinedDPS", "Combined DPS", "", None),
-    ("FireResist", "Fire res", "%", None), ("ColdResist", "Cold res", "%", None),
-    ("LightningResist", "Lightning res", "%", None), ("ChaosResist", "Chaos res", "%", "ChaosResist"),
+    ("Armour", "Armour", "", "Armour"), ("CombinedDPS", "Combined DPS", "", "CombinedDPS"),
+    ("FireResist", "Fire res", "%", "FireResist"), ("ColdResist", "Cold res", "%", "ColdResist"),
+    ("LightningResist", "Lightning res", "%", "LightningResist"), ("ChaosResist", "Chaos res", "%", "ChaosResist"),
     ("Str", "Strength", "", "Str"), ("Dex", "Dexterity", "", "Dex"), ("Int", "Intelligence", "", "Int"),
     ("Spirit", "Spirit", "", "Spirit"),
 ]
@@ -298,6 +299,18 @@ def _overlay_items(self, profile: Any, items_by_slot: Dict[str, Dict[str, Any]])
     return {**profile, "p": p}
 
 
+def _ref_median(bench: Any, key: Optional[str]) -> Optional[float]:
+    """Median of the used reference builds for any PoB stat, not only the scorer's BENCH_STATS
+    (those also drive scoring, so display-only stats are computed here instead of added there)."""
+    if not bench or not key:
+        return None
+    med = bench.median(key)
+    if med is None:
+        vals = [r.s(key) for r in getattr(bench, "refs", []) if key in r.stats]
+        med = statistics.median(vals) if vals else None
+    return med
+
+
 def _overview(self, profile: Any) -> Dict[str, Any]:
     if self.mode != "internal" or not profile:
         return {"available": False, "error": self.error or "No build loaded"}
@@ -308,7 +321,7 @@ def _overview(self, profile: Any) -> Dict[str, Any]:
             val = getattr(p, "defence_total", p.s("Armour"))
         else:
             val = p.s(key) if key in p.stats else None
-        med = bench.median(bkey) if (bench and bkey) else None
+        med = _ref_median(bench, bkey)
         row = {"key": key, "label": label, "unit": unit, "value": val, "bench": med}
         if key in ("Str", "Dex", "Int"):
             row["req"] = p.s("Req" + key) or None
