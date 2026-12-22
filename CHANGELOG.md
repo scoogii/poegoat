@@ -3,6 +3,12 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.4.9
+
+**New**
+- **Screenshots in Ask Claude.** Paste a screenshot straight into the question box with **Ctrl+V** (Win+Shift+S works well for grabbing an item tooltip), drop an image onto the chat, or use the 🖼 button. Up to 5 per question, with a thumbnail you can remove before sending. You can send a screenshot without typing anything. Claude reads the item's name and mods from the image, says what it read, then checks it with Path of Building, the price checker or a trade search as usual.
+- Screenshots show in the chat (click one to enlarge, Esc to close) and are kept in saved chats. Big screenshots are shrunk before sending so questions stay quick and cheap.
+
 ## v0.4.8
 
 **Fixed**

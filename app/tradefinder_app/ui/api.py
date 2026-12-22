@@ -289,10 +289,10 @@ class Api:
         self._ctx.storage.set_settings({"claude_model": model})
         return self._claude_status()
 
-    def _m_chat_send(self, text: str) -> Dict[str, Any]:
+    def _m_chat_send(self, text: str = "", images: Any = None) -> Dict[str, Any]:
         if not self._ctx.keys.get():
             raise QueryError("Add your Claude API key in Settings → Ask Claude first.")
-        return self._ctx.claude.send(text)
+        return self._ctx.claude.send(text, images)
 
     def _m_chat_poll(self) -> Dict[str, Any]:
         return self._ctx.claude.poll()

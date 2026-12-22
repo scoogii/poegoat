@@ -1055,7 +1055,9 @@ async function renderClaude(){
       <div class="chat-head"><span class="chat-title" id="chat-title">New chat</span><span style="flex:1"></span><span class="dim">Model</span><select id="chat-model" class="w-auto">${(c.models || []).map(m => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>
         <span class="dim chat-key">key ${esc(c.masked || '')}</span></div>
       <div class="chat-log" id="chat-log" aria-live="polite"></div>
-      <form class="chat-input" id="chat-form" autocomplete="off"><textarea id="chat-text" rows="2" placeholder="Ask about your build, an upgrade, your passive tree, or a price… (Enter to send, Shift+Enter for a new line)"></textarea>
+      <div class="chat-attach" id="chat-attach" hidden></div>
+      <form class="chat-input" id="chat-form" autocomplete="off"><textarea id="chat-text" rows="2" placeholder="Ask about your build, an upgrade, your passive tree, or a price… Paste a screenshot with Ctrl+V. (Enter to send, Shift+Enter for a new line)"></textarea>
+        <button class="btn btn-ghost btn-icon" id="chat-img" type="button" title="Attach a screenshot (or paste with Ctrl+V, or drop an image here)" aria-label="Attach image">🖼</button><input type="file" id="chat-file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
         ${mic}<button class="btn btn-gold" id="chat-send" type="submit">Send</button><button class="btn btn-danger" id="chat-stop" type="button" hidden>Stop</button></form>
       <div class="fine chat-fine" id="chat-fine"></div></div></div>`;
     $('#chat-form').onsubmit = e => { e.preventDefault(); chatSend($('#chat-text').value); };
@@ -1069,6 +1071,7 @@ async function renderClaude(){
     $('#chat-log').addEventListener('click', chatClick);
     $('#cl-items').addEventListener('click', chatListClick);
     if ($('#chat-mic')) $('#chat-mic').onclick = voiceTyping;
+    wireChatImages();
   }
   loadChatList();
   S.chat.version = -1; renderChat(await backend.call('chat_poll'));
@@ -1107,13 +1110,69 @@ async function chatListClick(e){
     inp.onblur = () => done(true); }
 }
 async function chatSend(text){
-  text = String(text || '').trim(); if (!text) return;
-  try { $('#chat-text').value = ''; renderChat(await backend.call('chat_send', {text})); }
-  catch (e) { toast('Could not send', e.message, 'error'); $('#chat-text').value = text; }
+  text = String(text || '').trim(); const images = S.chatImgs.slice();
+  if (!text && !images.length) return;
+  if (S.chat.data && S.chat.data.busy) { toast('Claude is still answering', 'Wait, or press Stop.', 'warn', 3000); return; }
+  try { $('#chat-text').value = ''; S.chatImgs = []; showChatImages();
+    renderChat(await backend.call('chat_send', {text, images: images.map(i => ({media_type: i.media_type, data: i.data}))})); }
+  catch (e) { toast('Could not send', e.message, 'error'); $('#chat-text').value = text; S.chatImgs = images; showChatImages(); }
+}
+
+/* Screenshots in Ask Claude (v0.4.9): Ctrl+V in the box, drag and drop onto the chat, or the 🖼 button.
+   Images are shrunk here (longest side 1568 px, what Claude reads at full detail) so a 4K screenshot
+   doesn't become a 10 MB request and the saved chat stays small. */
+S.chatImgs = [];
+const CHAT_MAX_IMGS = 5, CHAT_IMG_EDGE = 1568;
+document.addEventListener('keydown', e => { const b = $('.chat-img.big'); if (e.key === 'Escape' && b) { e.stopPropagation(); b.classList.remove('big'); S.chatBig = null; } }, true);
+function wireChatImages(){
+  const box = $('#chat-text'), chat = $('.chat'), file = $('#chat-file');
+  box.addEventListener('paste', e => {
+    const files = [...(e.clipboardData && e.clipboardData.items || [])].filter(i => i.kind === 'file' && i.type.startsWith('image/')).map(i => i.getAsFile()).filter(Boolean);
+    if (!files.length) return;                      // plain text pastes as usual
+    e.preventDefault(); addChatImages(files);
+  });
+  $('#chat-img').onclick = () => file.click();
+  file.onchange = () => { addChatImages([...file.files]); file.value = ''; };
+  chat.addEventListener('dragover', e => { if ([...(e.dataTransfer.items || [])].some(i => i.type.startsWith('image/'))) { e.preventDefault(); chat.classList.add('drop'); } });
+  chat.addEventListener('dragleave', e => { if (!chat.contains(e.relatedTarget)) chat.classList.remove('drop'); });
+  chat.addEventListener('drop', e => { chat.classList.remove('drop'); const f = [...e.dataTransfer.files].filter(x => x.type.startsWith('image/'));
+    if (f.length) { e.preventDefault(); addChatImages(f); } });
+  $('#chat-attach').addEventListener('click', e => { const x = e.target.closest('[data-rmimg]'); if (x) { S.chatImgs.splice(Number(x.dataset.rmimg), 1); showChatImages(); } });
+  showChatImages();
+}
+async function addChatImages(files){
+  for (const f of files) {
+    if (S.chatImgs.length >= CHAT_MAX_IMGS) { toast('Too many images', `At most ${CHAT_MAX_IMGS} per question.`, 'warn', 3500); break; }
+    try { S.chatImgs.push(await shrinkImage(f)); } catch (e) { toast('Could not add image', e.message || String(e), 'error'); }
+  }
+  showChatImages(); $('#chat-text').focus();
+}
+function shrinkImage(file){
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const k = Math.min(1, CHAT_IMG_EDGE / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.max(1, Math.round(img.naturalWidth * k)), h = Math.max(1, Math.round(img.naturalHeight * k));
+      const cv = document.createElement('canvas'); cv.width = w; cv.height = h; cv.getContext('2d').drawImage(img, 0, 0, w, h);
+      // PNG keeps item text crisp; switch to JPEG only when the PNG would be big.
+      let mt = 'image/png', url2 = cv.toDataURL(mt);
+      if (url2.length > 2.5e6) { mt = 'image/jpeg'; url2 = cv.toDataURL(mt, 0.9); }
+      resolve({media_type: mt, data: url2.split(',')[1], w, h});
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("That file isn't an image PoeGoat can read.")); };
+    img.src = url;
+  });
+}
+function showChatImages(){
+  const el = $('#chat-attach'); if (!el) return;
+  el.hidden = !S.chatImgs.length;
+  el.innerHTML = S.chatImgs.map((im, i) => `<div class="att"><img src="data:${im.media_type};base64,${im.data}" alt="Screenshot ${i + 1}"><button type="button" class="x" data-rmimg="${i}" aria-label="Remove image" title="Remove">✕</button></div>`).join('');
 }
 function chatPollSoon(){ clearTimeout(S.chat.timer); S.chat.timer = setTimeout(async () => { if (S.page !== 'claude') return; try { renderChat(await backend.call('chat_poll')); } catch (_) { chatPollSoon(); } }, 160); }
 function renderChat(d){
   const wasBusy = S.chat.data && S.chat.data.busy;
+  if (!S.chat.data || S.chat.data.chat_id !== d.chat_id || !d.messages.length) S.chatBig = null;
   S.chat.data = d; const log = $('#chat-log'); if (!log) return;
   $('#chat-send').hidden = d.busy; $('#chat-stop').hidden = !d.busy;
   $('#chat-title').textContent = d.title || 'New chat';
@@ -1127,12 +1186,18 @@ function renderChat(d){
     log.innerHTML = d.messages.length ? d.messages.map((m, i) => chatMsg(m, d.busy && i === d.messages.length - 1, d.status)).join('')
       : `<div class="chat-empty"><h3>Ask about your build</h3><p class="muted">Claude knows your PoB build, blockers and slot needs. Try one of these:</p>
          <div class="chat-suggest">${SUGGESTED.map(q => `<button class="btn btn-sm btn-ghost" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div></div>`;
+    if (S.chatBig != null) { const im = $$('.chat-img', log)[S.chatBig]; if (im) im.classList.add('big'); else S.chatBig = null; }   // keep an enlarged screenshot open while the answer streams
     if (stick || d.busy) log.scrollTop = log.scrollHeight;
   }
   if (d.busy) chatPollSoon();
 }
 function chatMsg(m, live, status){
-  if (m.role === 'user') return `<div class="msg user"><div class="bubble">${esc(m.parts.map(p => p.text).join('\n'))}</div></div>`;
+  if (m.role === 'user') {
+    const imgs = m.parts.filter(p => p.type === 'image' && /^image\/(png|jpeg|webp|gif)$/.test(p.media_type || ''))
+      .map(p => `<img class="chat-img" src="data:${p.media_type};base64,${esc(p.data)}" alt="Screenshot" title="Click to enlarge">`).join('');
+    const txt = m.parts.filter(p => (p.type || 'text') === 'text').map(p => p.text).join('\n');
+    return `<div class="msg user"><div class="bubble">${imgs ? `<div class="chat-imgs">${imgs}</div>` : ''}${esc(txt)}</div></div>`;
+  }
   const parts = m.parts.map(p => p.type === 'text' ? `<div class="md">${md(p.text)}</div>` : p.type === 'tool' ? toolPart(p)
     : p.type === 'error' ? `<div class="chat-error">${esc(p.text)}</div>` : `<div class="chat-note">${esc(p.text)}</div>`).join('');
   const st = live ? `<div class="chat-status"><div class="spinner"></div>${esc(status || 'Thinking…')}</div>` : '';
@@ -1180,6 +1245,7 @@ function planCard(c){
     ${(c.violations || []).filter(v => v.new || v.worse).map(v => `<div class="v-bad" style="font-size:12.5px">⚠ ${esc(v.text)}</div>`).join('')}</div>`;
 }
 async function chatClick(e){
+  const im = e.target.closest('.chat-img'); if (im) { const imgs = $$('.chat-img'), i = imgs.indexOf(im); S.chatBig = S.chatBig === i ? null : i; imgs.forEach((x, j) => x.classList.toggle('big', j === S.chatBig)); return; }
   const q = e.target.closest('[data-q]'); if (q) { chatSend(q.dataset.q); return; }
   const a = e.target.closest('[data-trade-url]'); if (!a) return; e.preventDefault();
   try { toast(await backend.call('open_link', {url: a.dataset.tradeUrl.replace(/&amp;/g, '&')}), 'Click Travel to Hideout there yourself.', 'ok', 3500); } catch (err) { toast('Could not open', err.message, 'error'); }
