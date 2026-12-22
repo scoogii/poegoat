@@ -25,7 +25,10 @@ from .trade.cache import SearchCache
 from .trade.cancel import Cancelled, CancelToken
 from .trade.client import (DEFAULT_MAX_RESULTS, FETCH_BATCH, FIRST_PAGE, HARD_MAX_RESULTS, SearchResult,
                            TradeApiError, TradeClient)
-from .trade.query import QueryError, SearchRequest, StatWant, build_query, estimate_complexity, query_hash
+from .trade.query import (QueryError, SearchRequest, StatWant, WeightWant, build_query, estimate_complexity,
+                          query_hash)
+from .trade import weights as W
+from .scoring import weights as SW
 from .trade.ratelimit import RateLimitHalted
 from .trade.scheduler import TradeScheduler
 from .trade.stats import SLOTS, STATS, item_index, resolve_stat
@@ -141,13 +144,22 @@ def rank_key(row: Row):
     return (bool(row.filter_mismatch), row.score is None, -(row.score or 0.0), price, _neg_time(row.indexed))
 
 
+def rank_key_best(row: Row, site_order: int):
+    """"Best for my build": by score; unscored listings keep the site's weighted order (not price)."""
+    return (bool(row.filter_mismatch), row.score is None, -(row.score or 0.0), site_order)
+
+
 def _neg_time(indexed: str) -> str:
     # ISO timestamps sort lexicographically; invert so newer comes first among ties
     return "".join(chr(0x10FFFF - ord(c)) if c.isdigit() else c for c in (indexed or ""))
 
 
-def rank_rows(rows: List[Row]) -> List[Row]:
-    out = sorted(rows, key=rank_key)
+def rank_rows(rows: List[Row], best: bool = False) -> List[Row]:
+    if best:
+        order = {id(r): i for i, r in enumerate(rows)}
+        out = sorted(rows, key=lambda r: rank_key_best(r, order[id(r)]))
+    else:
+        out = sorted(rows, key=rank_key)
     for i, r in enumerate(out, 1):
         r.rank = i
     return out
@@ -242,6 +254,8 @@ class SearchSession:
     search_cached: bool = False
     requests: int = 0                   # trade requests this session actually made
     caps_added: List[Dict[str, Any]] = field(default_factory=list)   # "keep my res capped" additions
+    weights: Optional[Dict[str, Any]] = None      # "Best for my build": the weights used (shown, sent to Claude)
+    query_req: Optional[SearchRequest] = None     # the request the body was built from (with final weights)
 
     @property
     def available(self) -> int:
@@ -295,6 +309,9 @@ class TradeFinderService:
         self._listing_cache: Dict[str, Any] = {}       # listing id -> (listing JSON, row) for "Add to plan"
         self.rates = CurrencyRates(storage.get_settings, storage.set_settings)   # prices wired in context.py
         self._apply_rates()
+        # "Best for my build" weapon weights from Path of Building (context.py wires PobService.weapon_weights):
+        # (slot, {stat: test value}) -> {"pct": {stat: DPS %}, ...} or None
+        self.pob_weights: Optional[Callable[[str, Dict[str, float]], Optional[Dict[str, Any]]]] = None
 
     # ---------------------------------------------------------------- settings / build
     def settings(self) -> Dict[str, Any]:
@@ -561,10 +578,13 @@ class TradeFinderService:
     # ---------------------------------------------------------------- query / links
     def preview(self, request: Dict[str, Any]) -> Dict[str, Any]:
         req = SearchRequest.from_dict(request)
-        body = build_query(req)
+        if req.keep_caps and req.sort == "best":
+            self.keep_caps(req)
+        qreq, winfo = self.best_weights(req)
+        body = build_query(qreq)
         s = self.settings()
         league = s["league"]
-        return {"query": body, "complexity": estimate_complexity(body),
+        return {"query": body, "weights": winfo, "complexity": estimate_complexity(body),
                 "link": links.search_link(body, league, s["link_format"]),
                 "link_q": links.link_q(body, league), "link_b64": links.link_b64(body["query"], league)}
 
@@ -625,16 +645,67 @@ class TradeFinderService:
                             "label": f"{STATS[key].short} ≥ {need['min']:g}"})
         return changed
 
+    def best_weights(self, req: SearchRequest) -> "tuple[SearchRequest, Optional[Dict[str, Any]]]":
+        """For sort=best: the weights to search with (the build's, from the scorer or Path of Building, with the
+        request's own weights on top) -> (request to build the query from, info for the UI / Claude)."""
+        qreq = SearchRequest.from_dict(req.to_dict())
+        if req.sort != "best":
+            return qreq, None
+        prof = self.profile()
+        m = getattr(self.scorer, "mod", None) if getattr(self.scorer, "mode", "") == "internal" else None
+        derived: Optional[Dict[str, Any]] = None
+        if req.weights_auto and prof is not None and m is not None:
+            slot = SW.scorer_slot(m, prof["p"], req, self._cap_slot(req))
+            if slot:
+                enforced = {x.key for x in req.stats if req.group_type(x) == "and" and x.min is not None}
+                try:
+                    derived = SW.derive(m, prof, req, slot, enforced, self.pob_weights)
+                except Exception:                 # never fail a search over the weights: say so instead
+                    applog.log.exception("could not derive weights for %s", slot)
+        final: Dict[str, float] = dict(derived["weights"]) if derived else {}
+        manual = {w.key: w.weight for w in req.weights}
+        for k, v in manual.items():
+            if v <= 0:
+                final.pop(k, None)
+            else:
+                final[k] = round(float(v), 2)
+        if not final:
+            qreq.sort, qreq.weights = "cheapest", []
+            why = ("load your build (Sync character) or set weights" if prof is None else
+                   "no stat of this item type can be weighted for your build")
+            return qreq, {"active": False, "note": f"Best for my build needs weights: {why}. Sorted by price instead."}
+        qreq.weights = [WeightWant(k, v) for k, v in sorted(final.items(), key=lambda kv: -kv[1])]
+        source = derived["source"] if derived else "manual"
+        label = SW.SOURCE_LABEL[source]
+        if derived is not None and final != derived["weights"]:
+            label += ", with your changes"
+        auto_min = False
+        cur_total = 0.0
+        if derived and derived.get("current_stats") is not None:
+            cur_total = W.item_total(derived["current_stats"], final)
+        if req.weight_min is None and cur_total > 0:
+            # Path of Building's rule: at least half of what the item you have scores (keeps big searches exact)
+            qreq.weight_min, auto_min = round(cur_total * 0.5, 1), True
+        items = SW.describe_list(final)
+        info = {"active": True, "source": source, "source_label": label, "weights": items,
+                "text": "Optimising for: " + W.describe(items, {k: STATS[k].short for k in final if k in STATS}),
+                "why": (derived or {}).get("why", {}), "notes": (derived or {}).get("notes", []),
+                "slot": (derived or {}).get("slot"), "current": (derived or {}).get("current"),
+                "current_total": round(cur_total, 1), "min": qreq.weight_min, "auto_min": auto_min,
+                "sort": dict(W.SORT_BEST)}
+        return qreq, info
+
     def _session(self, request: Dict[str, Any], cap: Optional[int] = None) -> SearchSession:
         req = SearchRequest.from_dict(request)
         caps_added = self.keep_caps(req) if req.keep_caps else []
-        body = build_query(req)
+        qreq, winfo = self.best_weights(req)
+        body = build_query(qreq)
         s = self.settings()
         league, fmt = s["league"], s["link_format"]
         self.cache.ttl = float(s.get("cache_ttl_s") if s.get("cache_ttl_s") is not None else 300)
         return SearchSession(request=dict(request), req=req, body=body, league=league, fmt=fmt,
                              qhash=query_hash(body, league), link=links.search_link(body, league, fmt),
-                             cap=cap or self._limits()[1], caps_added=caps_added)
+                             cap=cap or self._limits()[1], caps_added=caps_added, weights=winfo, query_req=qreq)
 
     def _client(self, sess: SearchSession, status, token: CancelToken, job: Optional[Job] = None) -> TradeClient:
         def reason(why: str, kind: str) -> None:
@@ -643,6 +714,19 @@ class TradeFinderService:
         return TradeClient(self.scheduler, sess.league, status=status, token=token, on_wait_reason=reason)
 
     def _do_search(self, sess: SearchSession, client: TradeClient, use_cache: bool = True) -> None:
+        self._search_once(sess, client, use_cache)
+        w = sess.weights
+        if sess.search is not None and not sess.search.total and w and w.get("auto_min") and sess.query_req:
+            # Nothing reached half of the current item's weighted total: search again without that minimum
+            sess.query_req.weight_min = None
+            sess.body = build_query(sess.query_req)
+            sess.qhash = query_hash(sess.body, sess.league)
+            sess.link = links.search_link(sess.body, sess.league, sess.fmt)
+            w.update(min=None, auto_min=False, note="Nothing in your budget reached half of your current item's "
+                                                    "total, so these are the best below that.")
+            self._search_once(sess, client, use_cache)
+
+    def _search_once(self, sess: SearchSession, client: TradeClient, use_cache: bool = True) -> None:
         hit = self.cache.get_search(sess.qhash) if use_cache else None
         if hit is not None:
             sess.search, sess.search_cached = hit, True
@@ -706,9 +790,10 @@ class TradeFinderService:
                                     "cached": sess.requests == 0, "results": results})
         rows, dropped = filter_budget(rows, budget_in_ex(req, rates))
         mismatched = flag_filter_mismatches(rows, results, body, self.scorer.mod_parser())
-        rows = rank_rows(rows)
+        best = bool(sess.weights and sess.weights.get("active"))
+        rows = rank_rows(rows, best=best)
         total = sess.search.total if sess.search else 0
-        return {"caps_added": sess.caps_added, "cap_fix": self._cap_fix(rows, req),
+        return {"caps_added": sess.caps_added, "weights": sess.weights, "sort": "best" if best else "cheapest", "cap_fix": self._cap_fix(rows, req),
                 "zero_hints": restrictive_filters(req) if sess.search is not None and not total else [],
                 "rows": [r.to_dict() for r in rows], "total": total, "shown": len(rows), "link": sess.link,
                 "cached": sess.requests == 0 and sess.search is not None, "requests": sess.requests,
@@ -979,7 +1064,8 @@ def describe_request(req: SearchRequest) -> str:
         stats += f" +{len(req.stats) - 4}"
     cur = {None: "ex", "exalted": "ex", "divine": "div", "chaos": "c"}.get(req.currency, req.currency or "")
     price = f" · ≤ {req.max_price:g} {cur}" if req.max_price is not None else ""
-    return f"{slot}: {stats or 'any stats'}{price}"
+    best = " · best for build" if req.sort == "best" else ""
+    return f"{slot}: {stats or 'any stats'}{price}{best}"
 
 
 def _short_label(key: str) -> str:

@@ -95,6 +95,12 @@ STATS: Dict[str, StatDef] = {s.key: s for s in [
     StatDef("grenade_cdr", "% increased Cooldown Recovery Rate for Grenade Skills", None, "explicit.stat_1544773869",
             "%", source="ee2"),
     StatDef("grenade_dmg", "% increased Grenade Damage", None, "explicit.stat_3131442032", "%", source="ee2"),
+    # local weapon speed/crit (EE2 stats.ndjson "resolve" entries local_attack_speed_+% and
+    # local_critical_strike_chance_+%, commit a025aeb); used by "Best for my build" weapon searches
+    StatDef("attack_speed_local", "% increased Attack Speed (weapon)", None, "explicit.stat_210067635", "%",
+            source="ee2", note="local weapon mod"),
+    StatDef("crit_local", "% increased Critical Hit Chance (weapon)", None, "explicit.stat_2375316951", "%",
+            source="ee2", note="local weapon mod"),
 ]}
 
 SHORT_LABELS: Dict[str, str] = {
@@ -109,6 +115,7 @@ SHORT_LABELS: Dict[str, str] = {
     "ele_dmg_attacks": "Ele dmg w/ attacks", "grenade_proj": "Extra grenade", "grenade_twice": "Grenade twice %",
     "grenade_cdr": "Grenade CDR", "grenade_dmg": "Grenade dmg %",
     "phys_local": "Phys dmg % (weapon)", "added_phys_local": "Added phys (weapon)",
+    "attack_speed_local": "Attack speed (weapon)", "crit_local": "Crit chance (weapon)",
 }
 
 
