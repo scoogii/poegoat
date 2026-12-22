@@ -3,6 +3,20 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.4.6
+
+**New**
+- **Passive tree.** Character → **Passive tree** shows your notables and keystones by area of the tree, small passives summed up ("Armour ×7"), ascendancy, jewel sockets with their jewels, weapon-set passives and points used / available. Ask Claude sees all of it too.
+- **Compare.** Character → **Compare** puts your build next to a reference build, a saved snapshot or a pasted PoB code: passive clusters only one of you has (with their points), gear per slot with the mods that differ, skills and supports added / removed / changed, and every Path of Building stat with the difference.
+- **How am I progressing?** Every sync now keeps the build, so you can tick any two snapshots and compare them.
+- **What should I copy?** PoeGoat adds each of the other build's clusters to your tree in Path of Building, refunds your least useful passives one by one, and shows the best respecs with the real before → after: EHP, armour, max hit and the DPS of each skill with its own weapon set. Every suggestion keeps your tree connected and within your points.
+- **Ask Claude plans respecs.** It can read your tree, find the path to a notable ("Heavy Armour: 3 points"), compare builds, and checks every respec in Path of Building before recommending it, with the points it costs. Refunds cost gold in game; PoeGoat shows the points.
+- **Saved chats.** Ask Claude keeps your conversations: a list on the left with **New chat**, rename, delete and **Delete all**. Your API key is never saved in them. Turn it off in Settings → Ask Claude → **Save chats**.
+- **🎤 Voice typing.** The mic next to Send starts Windows voice typing (Win+H) in the chat box. The first time, Windows may ask you to turn it on.
+
+**Fixes**
+- The character sheet counted your class's start node as a small passive.
+
 ## v0.4.5
 
 **New**
