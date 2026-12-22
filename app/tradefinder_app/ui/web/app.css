@@ -601,6 +601,7 @@ details.override[open] summary{color:var(--text)}
 .diff-stats td,.diff-stats th{padding:5px 8px}
 .diff-stats td:last-child .dim{display:inline-block;white-space:nowrap}
 .diff .v-ok,.respec-card .v-ok,.skl .add,.v-ok{color:var(--green)}
+.stat-table td.v-warn{color:#f0ad62}.stat-table td.v-bad{color:#ff8a80}
 .diff .v-bad,.respec-card .v-bad,.skl .rem{color:#ff8a80}
 .skl{display:flex;flex-direction:column;gap:5px;font-size:13px}
 .skl .chg b{color:var(--orange)}
