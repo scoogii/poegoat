@@ -989,7 +989,7 @@ function respecResults(r){
   if (!r.suggestions || !r.suggestions.length) return `<div class="panel"><div class="muted">${esc(r.note || 'No respec improved this goal.')}</div></div>`;
   return `<div class="panel"><div class="panel-head"><h2>What to copy · ${esc({ehp: 'more EHP', dps: 'more DPS', balanced: 'balanced'}[r.goal])}</h2><span class="dim" style="font-size:12px">measured in Path of Building · ${r.candidates_measured} clusters, ${r.removals_measured} refunds · ${r.seconds}s</span></div>
     <div class="respec-grid">${r.suggestions.map(respecCard).join('')}</div>
-    <p class="fine">Skills measured: ${esc(r.skills_measured.join(', '))}. Each suggestion keeps the tree connected and within your points.</p></div>`;
+    <p class="fine">Skills measured: ${esc(r.skills_measured.join(', '))}. Each suggestion keeps the tree connected and within your points. ${esc(r.caveat || '')}</p></div>`;
 }
 
 /* ---------------------------------------------------------------- Ask Claude */

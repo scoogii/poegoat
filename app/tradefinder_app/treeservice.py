@@ -494,6 +494,9 @@ class TreeService:
                        "together. Utility = " + {"ehp": "EHP % + 0.35 × average DPS %",
                                                  "dps": "average DPS % + 0.25 × EHP %",
                                                  "balanced": "EHP % + average DPS %"}[goal])}
+        out["caveat"] = ("Values follow the build's PoB configuration: a passive that needs a condition PoB has off "
+                         "(Rage, 'killed recently', enemy fire resistance for penetration) measures as no loss. "
+                         "Check those before refunding them.")
         if not ref_label:
             out["note"] = "No reference build: compared notables within 5 points of your tree."
         if not suggestions:
