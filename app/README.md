@@ -120,9 +120,10 @@ Ask in plain words, or click a suggestion ("What should I upgrade next?", "Find 
 - read your build summary and per-slot needs;
 - **search the trade site** through your signed-in window (same polite, rate-limited path as the Search button) and show the scored results as cards with **Open on trade site**;
 - **simulate plans**: before it recommends anything that touches resistances, attributes or Spirit, it must run the simulator on all proposed changes together and quote its numbers;
-- look up poe.ninja prices by name and build trade-site links.
+- look up poe.ninja prices by name and build trade-site links;
+- **read your passive tree, find paths and plan respecs** (v0.4.6): `get_tree`, `find_path` ("Heavy Armour: path 3 points"), `diff_builds` (vs a reference build, a snapshot or a PoB code), `suggest_respec` (PoB-measured options for EHP / DPS / balanced) and `simulate_respec`, which it must run before recommending any respec, quoting Path of Building's before → after and the points it costs.
 
-It shows what it's doing ("Searching trade…"), you can **Stop** it, and **Clear chat** starts over. The chat stays in memory only. Claude never buys anything: you open the listing and click Travel to Hideout yourself. Privacy and key storage: see [SECURITY.md](../SECURITY.md#ask-claude-api-key).
+It shows what it's doing ("Searching trade…"), you can **Stop** it, and **+ New chat** starts over. Chats are saved on this PC (list on the left: open, rename ✎, delete ✕, **Delete all chats**); turn **Settings → Ask Claude → Save chats** off to keep them in memory only. The 🎤 button next to Send starts **Windows voice typing** (Win+H) in the chat box; the first time, Windows may ask you to enable it. Claude never buys anything: you open the listing and click Travel to Hideout yourself. Privacy and key storage: see [SECURITY.md](../SECURITY.md#ask-claude-api-key).
 
 ---
 
@@ -158,7 +159,9 @@ How the hotkey behaves:
 
 ![Sync dialog](screenshots/06-sync-dialog.png)
 
-Click **Sync character**, the ↻ icon at the top, or press **Ctrl+R**. The time of the last sync shows next to the icon. Every sync rebuilds your profile, the comparison with similar builds and the shopping list, and saves a snapshot so a future Progress page can show your history.
+Click **Sync character**, the ↻ icon at the top, or press **Ctrl+R**. The time of the last sync shows next to the icon. Every sync rebuilds your profile, the comparison with similar builds and the shopping list, and saves a snapshot with the build, so **Character → Compare** can diff any two snapshots ("how am I progressing").
+
+**Passive tree** (Character tab): notables and keystones by area, small passives with counts, ascendancy, jewel sockets, weapon-set passives and points. **Compare** (Character tab): your build vs a reference build, a snapshot or a pasted code: tree clusters, gear mods, skills and every stat, side by side. **What should I copy?** measures respecs in Path of Building (each of their clusters added, each of your removable branches refunded, the best combinations recalculated) and shows EHP / armour / max hit / DPS per skill before → after.
 
 - **Paste new PoB code** *(always works, full stats)*: the best option after you change gear or passives.
 - **From your account** *(experimental)*: reads your equipped gear through the sign-in window. This updates **gear only**. DPS, EHP, resistances and attributes stay **from your last PoB import**, and the page says so. If it says "not available for PoE2", that's expected (see "What's verified" below); use the PoB code instead.
