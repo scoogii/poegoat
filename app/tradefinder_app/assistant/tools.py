@@ -161,6 +161,66 @@ TOOL_DEFS: List[Dict[str, Any]] = [
 ]
 
 
+TREE_TOOL_DEFS: List[Dict[str, Any]] = [
+    {"name": "get_tree",
+     "description": "The player's WHOLE allocated passive tree from their PoB export: points used/available (PoB's "
+                    "count: level - 1 + 24 quest points), ascendancy points, weapon-set points, every area of the "
+                    "tree (notable clusters with the path into them: notables/keystones with their stats, small "
+                    "passives grouped by name with counts, points), keystones, ascendancy nodes, weapon-set-only "
+                    "passives with totals, jewel sockets and their jewels, attribute node picks. Use it for any "
+                    "passive tree question.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "diff_builds",
+     "description": "Compares the player's build (or `base`) with another build: tree (nodes only in each, grouped "
+                    "into clusters named by their notables, with points), ascendancy, gear per slot (item names and "
+                    "key mod differences), skills (gems, supports, levels, quality, weapon sets: added/removed/"
+                    "changed) and every PoB stat with deltas. `reference`: 'ref:<name>' (a reference build the user "
+                    "added), 'snapshot:<id>' (a saved snapshot: how the build looked earlier), or a PoB code. "
+                    "Call with no reference to list what's available.",
+     "input_schema": {"type": "object", "properties": {
+         "reference": {"type": "string", "description": "ref:<name> | snapshot:<id> | a PoB code"},
+         "base": {"type": "string", "description": "default 'me' (the build now); or snapshot:<id> to compare two "
+                                                  "snapshots"}}}},
+    {"name": "simulate_respec",
+     "description": "RESPEC SIMULATOR on Path of Building's own engine: allocates `add` and refunds `remove` on the "
+                    "player's tree and returns PoB's exact before → after: DPS of each damage skill with its weapon "
+                    "set, EHP, max hits, life, armour, resistances, attributes, Spirit, regen. Passives in `add` are "
+                    "connected automatically by their cheapest path (path_added lists those nodes and they cost "
+                    "points). It validates the tree (BFS from the class start): added nodes must connect, removals "
+                    "must not disconnect other passives (orphans are listed; pass remove_orphans=true to refund them "
+                    "too), points must stay within what the player has. Names or node ids; ambiguous names (many "
+                    "'Armour' smalls) resolve to the nearest reachable node, so prefer notable names or ids. Returns "
+                    "points added/refunded and the refund cost (gold in PoE2 1.0, shown as an estimate).",
+     "input_schema": {"type": "object", "properties": {
+         "add": {"type": "array", "items": {"type": ["string", "integer"]},
+                 "description": "notables/keystones/nodes to allocate (names or ids)"},
+         "remove": {"type": "array", "items": {"type": ["string", "integer"]},
+                    "description": "allocated nodes to refund (names or ids)"},
+         "remove_orphans": {"type": "boolean", "description": "also refund nodes the removals disconnect"},
+         "attributes": {"type": "object", "additionalProperties": {"type": "string", "enum": ["str", "dex", "int"]},
+                        "description": "for added attribute nodes: node id -> str/dex/int (default str)"}}}},
+    {"name": "find_path",
+     "description": "The cheapest path of unallocated passives from the player's tree to a notable/keystone/node: "
+                    "the nodes in order and the point cost, e.g. 'Heavy Armour: path 3 points'. Use before proposing "
+                    "a respec, then check it with simulate_respec.",
+     "input_schema": {"type": "object", "properties": {
+         "notable": {"type": "string", "description": "notable/keystone name or node id"}}, "required": ["notable"]}},
+    {"name": "suggest_respec",
+     "description": "Finds respecs that raise the goal, measured in Path of Building: adds each cluster of a reference "
+                    "build that the player lacks (or nearby notables) to measure its gain, refunds each removable "
+                    "branch of the player's tree to measure its loss, then recalculates the best combinations "
+                    "together. Returns up to 4 suggestions with nodes to add and remove, points, refund cost and PoB "
+                    "before → after (EHP, armour, max hit, DPS per skill), plus the least valuable passives. Takes "
+                    "10-20 s the first time (cached per build).",
+     "input_schema": {"type": "object", "properties": {
+         "goal": {"type": "string", "enum": ["ehp", "dps", "balanced"]},
+         "reference": {"type": "string", "description": "ref:<name>, snapshot:<id> or a PoB code; default: the most "
+                                                        "similar reference build, else nearby notables"}},
+         "required": ["goal"]}},
+]
+TOOL_DEFS = TOOL_DEFS + TREE_TOOL_DEFS
+
+
 def _stat_key(name: str) -> Optional[str]:
     n = str(name or "").strip().lower()
     if n in STATS:
@@ -475,6 +535,62 @@ class ToolRunner:
         if "count" in e:
             out["listings"] = e["count"]
         return out, None
+
+    # ------------------------------------------------------------------ passive tree (v0.4.6)
+    def _treesvc(self):
+        svc = getattr(self.ctx, "tree", None)
+        if svc is None:
+            from ..treeservice import TreeService
+            svc = self.ctx.tree = TreeService(self.ctx.trade, self._pob())
+        return svc
+
+    def _t_get_tree(self, a, progress):
+        progress("Reading your passive tree…")
+        svc = self._treesvc()
+        s = svc.summary()
+        return {"tree": svc.summary_text(s), "points": s["points"]}, None
+
+    def _t_diff_builds(self, a, progress):
+        svc = self._treesvc()
+        ref = str(a.get("reference") or "").strip()
+        if not ref:
+            return {"error": "give reference", "available": svc.references()[:30]}, None
+        progress("Comparing builds…")
+        d = svc.diff(ref, a.get("base") or "me")
+        card = {"type": "diff", "a": d["labels"]["a"], "b": d["labels"]["b"],
+                "only_a": [(c["name"], c["points"]) for c in d["tree"]["only_a"]][:6],
+                "only_b": [(c["name"], c["points"]) for c in d["tree"]["only_b"]][:6],
+                "stats": [x for x in d["stats"] if x.get("key") and x.get("delta")][:10]}
+        return {"labels": d["labels"], "diff": d["text"]}, card
+
+    def _t_simulate_respec(self, a, progress):
+        add, rem = a.get("add") or [], a.get("remove") or []
+        if not add and not rem:
+            return {"error": "give add and/or remove"}, None
+        progress("Simulating the respec in Path of Building…")
+        r = self._treesvc().simulate(add, rem, a.get("attributes"), bool(a.get("remove_orphans")))
+        card = None
+        if r.get("ok") and isinstance(r.get("pob"), dict) and r["pob"].get("damage") is not None:
+            card = {"type": "respec", "title": "Respec: " + " + ".join(x["name"] for x in r["add"])
+                    + (" / drop " + ", ".join(x["name"] for x in r["remove"][:4]) if r["remove"] else ""),
+                    "points_added": r["points"]["added"], "points_refunded": r["points"]["refunded"],
+                    "pob": r["pob"], "add": [x["name"] for x in r["add"] + r["path_added"]],
+                    "remove": [x["name"] for x in r["remove"]]}
+        return r, card
+
+    def _t_find_path(self, a, progress):
+        progress("Finding the path on the tree…")
+        return self._treesvc().find_path(a.get("notable")), None
+
+    def _t_suggest_respec(self, a, progress):
+        progress("Measuring respec options in Path of Building…")
+        r = self._treesvc().suggest(a.get("goal") or "balanced", a.get("reference") or None, progress=progress)
+        card = None
+        if r.get("suggestions"):
+            card = {"type": "respec_suggestions", "goal": r["goal"], "reference": r.get("reference"),
+                    "suggestions": [{k: s[k] for k in ("title", "points_added", "points_refunded", "pob", "add_names",
+                                                       "remove_names", "summary")} for s in r["suggestions"]]}
+        return r, card
 
     def _t_simulate_plan(self, a, progress):
         changes = a.get("changes")
