@@ -30,6 +30,10 @@ for line in sys.stdin:
     if req.get("cmd") == "ping":
         reply({"id": req.get("id"), "ok": True, "pong": True})
         continue
+    if req.get("cmd") == "tree_info":
+        reply({"id": req.get("id"), "ok": True, "counts": {"used": 110, "ascendancy": 6, "extra_points": 0},
+               "class": "Mercenary", "ascendancy": "Gemling Legionnaire", "alloc": []})
+        continue
     if req.get("cmd") == "calc":
         if MODE == "crash_once" and STATE and not os.path.exists(STATE):
             open(STATE, "w").close()
@@ -45,7 +49,14 @@ for line in sys.stdin:
                 bonus += 0.5
         dps = 1000.0 * (1 + bonus)
         ws = req.get("weapon_set") or 1
-        reply({"id": req.get("id"), "ok": True, "warnings": [],
+        tree = req.get("tree") or {}
+        n_add, n_rem = len(tree.get("add") or []), len(tree.get("remove") or [])
+        dps *= (1 - 0.05 * n_rem)                         # each refunded node: -5% DPS
+        res = {"id": req.get("id"), "ok": True, "warnings": [],
                "main_skill": {"name": req.get("skill") or "Oil Grenade", "group": 3, "weapon_set": ws},
-               "output": {"CombinedDPS": dps, "TotalDPS": dps, "TotalEHP": 6702.0, "Life": 2656,
-                          "FireResist": 75, "Str": 99, "ReqStr": 103, "PhysicalMaximumHitTaken": 3149}})
+               "output": {"CombinedDPS": dps, "TotalDPS": dps, "TotalEHP": 6702.0 + 150 * n_add, "Life": 2656,
+                          "Armour": 3857 + 400 * n_add, "FireResist": 75, "Str": 99, "ReqStr": 103,
+                          "PhysicalMaximumHitTaken": 3149}}
+        if tree:
+            res["tree"] = {"used": 110 + n_add - n_rem, "ascendancy": 6, "extra_points": 0}
+        reply(res)

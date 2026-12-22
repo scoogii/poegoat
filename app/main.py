@@ -85,6 +85,26 @@ def pob_self_test(build_path=None) -> dict:
     return rep
 
 
+def tree_self_test(mod) -> dict:
+    """The passive tree data (tree_nodes.json with its graph) is bundled and usable: node and link counts, the
+    Mercenary start, and a path from it to a known notable (Heavy Armour)."""
+    rep = {"ok": False}
+    try:
+        from tradefinder_app.passives import Spec, Tree
+        t = Tree.from_scorer(mod)
+        start = t.class_starts.get("Mercenary")
+        spec = Spec("Mercenary", "", 90, set())
+        target = (t.find("Heavy Armour") or [None])[0]
+        path = t.path_to(spec, target) if target else None
+        rep.update(nodes=len(t.nodes), linked=len(t.adj), class_starts=len(t.class_starts),
+                   ascendancy_starts=len(t.asc_starts), mercenary_start=start,
+                   path_to_heavy_armour=len(path) if path else None)
+        rep["ok"] = bool(len(t.nodes) > 4000 and len(t.adj) > 4000 and start and path)
+    except Exception as e:             # reported, not raised
+        rep["error"] = f"{e.__class__.__name__}: {e}"
+    return rep
+
+
 def self_test(out: str, build_path=None) -> int:
     """No window, no network: builds the real backend on a throw-away data folder, calls the UI API,
     scores nothing but checks the scorer imports, runs Path of Building headless, and writes a report.
@@ -109,6 +129,7 @@ def self_test(out: str, build_path=None) -> int:
             report["pob_engine"] = pob_self_test(build_path)
             report["character_sheet"] = bool(getattr(ctx.scorer.mod, "character_sheet", None)) and \
                 bool(getattr(ctx.scorer.mod, "tree_nodes", lambda: {})())
+            report["passive_tree"] = tree_self_test(ctx.scorer.mod)
             report["claude_key_store"] = ctx.keys.backend          # Credential Manager expected on Windows
             report["claude_has_key"] = ctx.keys.status()["has_key"]
             gui_ok = True
@@ -129,7 +150,7 @@ def self_test(out: str, build_path=None) -> int:
                     report["winforms"] = repr(e)
             report["ok"] = bool(st.get("ok") and report["web_ui"] and report["scorer"].get("available")
                                 and report["has_build"] is False and not report["refs_seeded"] and gui_ok
-                                and report["character_sheet"]
+                                and report["character_sheet"] and report["passive_tree"].get("ok")
                                 and (report["pob_engine"]["ok"] or not getattr(sys, "frozen", False))
                                 and (os.name != "nt" or "Credential Manager" in report["claude_key_store"]))
     except Exception as e:  # report, don't crash: CI prints the file

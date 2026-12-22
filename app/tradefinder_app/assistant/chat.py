@@ -1,4 +1,7 @@
-"""One Ask Claude conversation per app session (memory only), with the tool-use loop.
+"""Ask Claude conversations with the tool-use loop. v0.4.6: chats are saved in the database by default
+(Settings → Ask Claude → Save chats; off = memory only, as before): title from the first question, the UI
+transcript with tool cards, and the API messages without thinking blocks. The API key is never saved: every
+saved text is redacted with it first.
 
 The page polls `poll()` (like trade-search jobs) and gets the whole UI transcript; text streams in
 as it arrives. At most MAX_STEPS model calls per question; the last one is sent with
@@ -10,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import datetime as _dt
+import json
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -33,7 +37,11 @@ TOOL_PROGRESS = {"search_trade": "Searching trade…", "simulate_plan": "Simulat
                  "price_check": "Checking poe.ninja…", "get_build_summary": "Reading your build…",
                  "get_slot_needs": "Reading slot needs…", "make_trade_link": "Building a trade link…",
                  "get_character_detail": "Reading your character…",
-                 "pob_compare_item": "Calculating in Path of Building…"}
+                 "pob_compare_item": "Calculating in Path of Building…",
+                 "get_tree": "Reading your passive tree…", "diff_builds": "Comparing builds…",
+                 "simulate_respec": "Simulating the respec in Path of Building…",
+                 "find_path": "Finding the path on the tree…",
+                 "suggest_respec": "Measuring respec options in Path of Building…"}
 
 SYSTEM_TEMPLATE = """You are "Ask Claude" inside PoeGoat, a Windows companion app for Path of Exile 2 (version 1.0). \
 You are a PoE2 build and trade assistant for this player's own character. Today is {today}. Trade league: {league}.
@@ -70,6 +78,14 @@ about to recommend, all together in one call (use listing_id for items from sear
 whose result has ok=true, or else state each remaining violation and how to fix it, using the result's fixes.
 - Never do resistance, attribute or Spirit arithmetic yourself. Quote the simulator's numbers (before → after, \
 shortfalls such as "lightning 54%: needs +21").
+- PASSIVE TREE RULE: for any passive tree question use get_tree (the allocated tree), find_path (cost of reaching \
+a notable), diff_builds (vs a reference build "ref:<name>", a snapshot "snapshot:<id>", or a PoB code) and \
+suggest_respec (goal ehp/dps/balanced: PoB-measured respec options). ALWAYS call simulate_respec with the exact \
+nodes to add and remove before recommending a respec, and quote its Path of Building numbers (e.g. "EHP 6,778 → \
+8,210 (+21.1%), Oil Grenade DPS unchanged"). State the cost: points added, points refunded, and that refunds \
+cost gold in PoE2 (the game shows the amount; say it's an estimate). Never claim a respec helps without those \
+numbers; if simulate_respec reports errors (not connected, orphans, too many points), fix the plan and simulate \
+again.
 - You can't buy anything and must never say or imply that you bought, reserved, whispered or traded. Buying is \
 always the user's own click: they open the listing with "Open on trade site" and click Travel to Hideout \
 themselves.
@@ -126,6 +142,15 @@ def profile_summary(trade: Any) -> str:
     return "\n".join(lines)
 
 
+def make_title(text: str, n: int = 60) -> str:
+    """A chat's title from its first question: one line, at most n characters, cut at a word."""
+    t = " ".join(str(text or "").split())
+    if len(t) <= n:
+        return t or "New chat"
+    cut = t[:n].rsplit(" ", 1)[0]
+    return (cut if len(cut) > n // 2 else t[:n]).rstrip(",.;:-") + "…"
+
+
 def strip_old_thinking(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Copy of the history with thinking/redacted_thinking blocks removed from assistant turns."""
     out: List[Dict[str, Any]] = []
@@ -160,6 +185,8 @@ class ChatSession:
         self._run_gen = 0
         self.gen = 0                     # bumped by clear(): a running answer then writes nowhere
         self.last_request: Optional[Dict[str, Any]] = None     # for tests: the last body sent
+        self.chat_id: Optional[int] = None                     # saved chat being continued (None = new)
+        self.title = ""
 
     # ------------------------------------------------------------------ public
     def model(self) -> str:
@@ -198,9 +225,11 @@ class ChatSession:
         return self.poll()
 
     def clear(self) -> Dict[str, Any]:
+        """New chat: forget the conversation in memory (a saved chat stays saved)."""
         self._cancel.set()
         with self._lock:
             self.api_messages, self.ui, self.status = [], [], ""
+            self.chat_id, self.title = None, ""
             self.gen += 1
             self._bump()
         return self.poll()
@@ -208,7 +237,72 @@ class ChatSession:
     def poll(self) -> Dict[str, Any]:
         with self._lock:
             return {"busy": self.busy, "status": self.status, "version": self.version,
-                    "messages": copy.deepcopy(self.ui), "model": self.model()}
+                    "messages": copy.deepcopy(self.ui), "model": self.model(), "chat_id": self.chat_id,
+                    "title": self.title, "saving": self.saving()}
+
+    # ------------------------------------------------------------------ saved chats (v0.4.6)
+    def saving(self) -> bool:
+        return bool(self.ctx.storage.get_settings().get("save_chats", True))
+
+    def _redacted(self, obj: Any) -> Any:
+        key = self.key()
+        if not key:
+            return obj
+        return json.loads(redact(json.dumps(obj, default=str), key))
+
+    def _persist(self) -> None:
+        """Save the conversation (called with the lock held, after each question). Thinking blocks are
+        stripped (their signatures belong to that request) and the key is redacted from everything."""
+        if not self.saving() or not self.ui:
+            return
+        if not self.title:
+            first = next((p.get("text", "") for m in self.ui if m["role"] == "user" for p in m["parts"]), "")
+            self.title = make_title(first)
+        try:
+            self.chat_id = self.ctx.storage.save_chat(self.chat_id, redact(self.title, self.key()),
+                                                      self._redacted(strip_old_thinking(self.api_messages)),
+                                                      self._redacted(self.ui), self.model())
+        except Exception as e:                    # a full disk must not break the chat
+            applog.log.warning("Could not save the chat: %s", e.__class__.__name__)
+
+    def list_chats(self) -> Dict[str, Any]:
+        return {"chats": self.ctx.storage.list_chats(), "current": self.chat_id, "saving": self.saving()}
+
+    def open_chat(self, chat_id: int) -> Dict[str, Any]:
+        with self._lock:
+            if self.busy:
+                raise ValueError("Claude is still answering. Wait, or press Stop.")
+            c = self.ctx.storage.get_chat(int(chat_id))
+            if not c:
+                raise ValueError("That chat doesn't exist any more.")
+            self.api_messages = strip_old_thinking(c["api_messages"])
+            self.ui, self.status = c["ui"], ""
+            self.chat_id, self.title = c["id"], c["title"]
+            self.gen += 1
+            self._bump()
+        return self.poll()
+
+    def rename_chat(self, chat_id: int, title: str) -> Dict[str, Any]:
+        self.ctx.storage.rename_chat(int(chat_id), title)
+        with self._lock:
+            if self.chat_id == int(chat_id):
+                self.title = " ".join(str(title).split())[:120]
+                self._bump()
+        return self.list_chats()
+
+    def delete_chat(self, chat_id: int) -> Dict[str, Any]:
+        self.ctx.storage.delete_chat(int(chat_id))
+        if self.chat_id == int(chat_id):
+            self.clear()
+        return self.list_chats()
+
+    def delete_all_chats(self) -> Dict[str, Any]:
+        n = self.ctx.storage.delete_all_chats()
+        if self.chat_id is not None:
+            self.clear()
+        out = self.list_chats()
+        out["deleted"] = n
+        return out
 
     # ------------------------------------------------------------------ internals
     def _bump(self) -> None:
@@ -307,6 +401,8 @@ class ChatSession:
         finally:
             with self._lock:
                 self.busy, self.status = False, ""
+                if self._run_gen == self.gen:
+                    self._persist()
                 self._bump()
 
     def _final_answer(self, msgs: List[Dict[str, Any]], system: str, why: str) -> List[Dict[str, Any]]:

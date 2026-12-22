@@ -1152,18 +1152,32 @@ def derive_weights(p: Profile, weapon_set: Optional[int] = None) -> Tuple[Dict[s
 # Weapon sets: which skills, passives and weapons count for a set
 # =============================================================================
 _TREE: Optional[Dict[str, Any]] = None
+_TREE_GRAPH: Optional[Dict[str, Any]] = None
+
+
+def _load_tree() -> None:
+    global _TREE, _TREE_GRAPH
+    try:
+        with open(os.path.join(HERE, "tree_nodes.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        _TREE, _TREE_GRAPH = d["nodes"], d.get("graph") or {}
+    except (OSError, ValueError, KeyError):
+        _TREE, _TREE_GRAPH = {}, {}
 
 
 def tree_nodes() -> Dict[str, Any]:
     """{node id (str): [name, kind, ascendancy, [stat lines]]} from tree_nodes.json (PoB 1_0 tree)."""
-    global _TREE
     if _TREE is None:
-        try:
-            with open(os.path.join(HERE, "tree_nodes.json"), encoding="utf-8") as f:
-                _TREE = json.load(f)["nodes"]
-        except (OSError, ValueError, KeyError):
-            _TREE = {}
+        _load_tree()
     return _TREE
+
+
+def tree_graph() -> Dict[str, Any]:
+    """The tree's connections from tree_nodes.json: {"adj": {id: [linked ids]}, "class_starts": {class: id},
+    "asc_starts": {ascendancy: id}, "flags": {id: "fwMmtj"}, "unlock": {id: [ids]}} (ids as str keys)."""
+    if _TREE_GRAPH is None:
+        _load_tree()
+    return _TREE_GRAPH
 
 
 def set_passive_stats(p: Profile, weapon_set: int) -> Tuple[Dict[str, float], List[str]]:
@@ -3041,7 +3055,18 @@ def _sheet_passives(xml: str, p: Profile, items_raw: Dict[str, str]) -> Dict[str
     def nm(nid):
         n = nodes_db.get(str(nid))
         return n[0] if n else f"node {nid}"
+    attr_pick: Dict[int, str] = {}
+    am = re.search(r"<AttributeOverride ([^>]*)/?>", body)
+    if am:
+        for key, label in (("strNodes", "Strength"), ("dexNodes", "Dexterity"), ("intNodes", "Intelligence")):
+            for x in _attrs(am.group(1)).get(key, "").split(","):
+                if x.strip().isdigit():
+                    attr_pick[int(x)] = label
+    graph = tree_graph()
+    flags = graph.get("flags") or {}
     asc, keys, notables, sockets, small, attr_nodes, unknown = [], [], [], [], 0, 0, 0
+    small_names: Dict[str, int] = {}
+    main_cost = 0
     for nid in alloc:
         n = nodes_db.get(str(nid))
         if not n:
@@ -3049,18 +3074,23 @@ def _sheet_passives(xml: str, p: Profile, items_raw: Dict[str, str]) -> Dict[str
             continue
         name, kind, ascname, stats = n
         tag = f" [weapon set {in_set[nid]}]" if nid in in_set else ""
+        if not ascname and kind != "C" and "f" not in flags.get(str(nid), ""):
+            main_cost += 1
         if kind in ("A", "a"):
             asc.append({"name": name, "notable": kind == "A", "stats": stats, "set": in_set.get(nid)})
         elif kind == "K":
-            keys.append({"name": name, "stats": stats})
+            keys.append({"name": name, "stats": stats, "id": nid})
         elif kind == "N":
-            notables.append({"name": name + tag, "stats": stats})
+            notables.append({"name": name + tag, "stats": stats, "id": nid, "set": in_set.get(nid)})
         elif kind == "S":
             sockets.append(nid)
         elif kind == "T":
             attr_nodes += 1
+            nm_ = "+5 " + attr_pick[nid] if nid in attr_pick else name
+            small_names[nm_] = small_names.get(nm_, 0) + 1
         elif kind == "s":
             small += 1
+            small_names[name] = small_names.get(name, 0) + 1
     jewels = []
     for m in re.finditer(r'<Socket ([^>]*)/?>', body):
         sa = _attrs(m.group(1))
@@ -3068,22 +3098,30 @@ def _sheet_passives(xml: str, p: Profile, items_raw: Dict[str, str]) -> Dict[str
         if iid != "0" and iid in items_raw:
             d = parse_pob_item_full(items_raw[iid])
             d["socket"] = f"{nm(nid)} ({nid})" + ("" if nid and int(nid) in alloc else " — socket not allocated")
+            if nid and nid.isdigit():
+                d["socket_id"] = int(nid)
             jewels.append(d)
     attr_choice = {}
-    am = re.search(r"<AttributeOverride ([^>]*)/?>", body)
-    if am:
-        for key, label in (("strNodes", "str"), ("dexNodes", "dex"), ("intNodes", "int")):
-            ids = [x for x in _attrs(am.group(1)).get(key, "").split(",") if x.strip()]
-            if ids:
-                attr_choice[label] = len(ids)
+    for label in ("Strength", "Dexterity", "Intelligence"):
+        c = sum(1 for x in alloc if attr_pick.get(x) == label)
+        if c:
+            attr_choice[{"Strength": "str", "Dexterity": "dex", "Intelligence": "int"}[label]] = c
     sets = {}
     for n, ids in sorted(set_nodes.items()):
         stats, lines = set_passive_stats(p, n) if p.set_nodes else ({}, [])
         sets[n] = {"nodes": [nm(x) for x in ids], "stat_lines": _merge_stat_lines(lines)}
-    out = {"tree_version": a.get("treeVersion"), "allocated": len(alloc), "ascendancy": asc,
+    ws_used = {n: len(ids) for n, ids in set_nodes.items()}
+    shared = sum(ws_used.values()) - max(ws_used.values()) if ws_used else 0
+    level = p.level or 1
+    points = {"used": main_cost - shared, "available": max(0, level - 1) + 24,
+              "ascendancy": sum(1 for x in asc), "ascendancy_max": 8,
+              "weapon_set": ws_used, "weapon_set_max": 24}
+    points["unspent"] = points["available"] - points["used"]
+    out = {"tree_version": a.get("treeVersion"), "allocated": len(alloc), "points": points, "ascendancy": asc,
            "keystones": keys, "notables": notables, "weapon_set_nodes": sets,
            "jewel_sockets": [{"id": s, "name": nm(s), "set": in_set.get(s)} for s in sockets], "jewels": jewels,
-           "small_passives": small, "attribute_nodes": attr_nodes, "attribute_choices": attr_choice}
+           "small_passives": small, "attribute_nodes": attr_nodes, "attribute_choices": attr_choice,
+           "small_by_name": [{"name": k, "count": v} for k, v in sorted(small_names.items(), key=lambda kv: (-kv[1], kv[0]))]}
     if unknown:
         out["unknown_nodes"] = unknown
     if a.get("masteryEffects"):
@@ -3297,7 +3335,12 @@ def character_sheet_text(sheet: Dict[str, Any], section: str = "all") -> str:
                        + f" | sets {','.join(map(str, g['sets'])) or 'none'}" + (f" | {'; '.join(flags)}" if flags else ""))
     if "passives" in sheet and sheet["passives"]:
         pa = sheet["passives"]
-        out.append(f"\nPASSIVES ({pa.get('allocated')} allocated, tree {pa.get('tree_version')}):")
+        pts = pa.get("points") or {}
+        out.append(f"\nPASSIVES ({pa.get('allocated')} allocated, tree {pa.get('tree_version')}; points used "
+                   f"{pts.get('used')}/{pts.get('available')} (level - 1 + 24 quest points), ascendancy "
+                   f"{pts.get('ascendancy')}/{pts.get('ascendancy_max')}"
+                   + ("".join(f", weapon set {k} {v}/{pts.get('weapon_set_max')}" for k, v in (pts.get("weapon_set") or {}).items()))
+                   + "):")
         if pa.get("ascendancy"):
             out.append("  ascendancy: " + "; ".join(f"{x['name']}" + (f" ({' / '.join(x['stats'])})" if x["stats"] else "")
                                                      for x in pa["ascendancy"]))
@@ -3311,6 +3354,9 @@ def character_sheet_text(sheet: Dict[str, Any], section: str = "all") -> str:
                 out.append(f"    totals: {'; '.join(d['stat_lines'])}")
         if pa.get("jewel_sockets"):
             out.append("  jewel sockets allocated: " + ", ".join(f"{x['name']} {x['id']}" for x in pa["jewel_sockets"]))
+        if pa.get("small_by_name"):
+            out.append("  small passives: " + ", ".join(f"{x['name']} ×{x['count']}" if x["count"] > 1 else x["name"]
+                                                       for x in pa["small_by_name"]))
         extra = [f"{pa.get('small_passives', 0)} small passives", f"{pa.get('attribute_nodes', 0)} attribute nodes"]
         if pa.get("attribute_choices"):
             extra.append("attribute picks " + ", ".join(f"{k} x{v}" for k, v in pa["attribute_choices"].items()))

@@ -69,7 +69,7 @@ class CharacterNameTests(unittest.TestCase):
     def test_class_names_are_detected(self):
         for n in ("Gemling Legionnaire", "gemling legionnaire", "Gemling", "Mercenary", " witch "):
             self.assertTrue(looks_like_class_name(n), n)
-        for n in ("MyCharacter", "scoogii_merc", "Gem", "", None, "Witchy_McWitchface"):
+        for n in ("MyCharacter", "Some_Merc", "Gem", "", None, "Witchy_McWitchface"):
             self.assertFalse(looks_like_class_name(n), n)
         self.assertIn("MyCharacter", class_name_warning("Gemling Legionnaire"))
 

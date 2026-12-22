@@ -25,13 +25,16 @@ from ..trade.query import QueryError, SearchRequest, parse_request_text
 from ..trade.ratelimit import RateLimitHalted
 from ..trade.stats import slots_for_ui, stats_for_ui
 from ..trade.transport import TransportError
+from ..passives import TreeError
+from ..pob_engine import PobEngineError
 from ..updater import UpdateError
 from ..assistant.claude_api import DEFAULT_MODEL, MODEL_IDS, MODELS, ClaudeApiError
 from ..assistant.keystore import KeyFormatError, mask
 
 _KIND = {QueryError: "input", pob.PobError: "input", CharacterSyncError: "sync", TradeApiError: "api",
          RateLimitHalted: "rate_limit", TransportError: "transport", UpdateError: "update",
-         ClaudeApiError: "claude", KeyFormatError: "input", ValueError: "input", Cancelled: "cancelled"}
+         ClaudeApiError: "claude", KeyFormatError: "input", TreeError: "input", PobEngineError: "pob",
+         ValueError: "input", Cancelled: "cancelled"}
 
 
 def _limits_for_diagnostics(b: Dict[str, Any]) -> Dict[str, Any]:
@@ -75,7 +78,8 @@ class Api:
                 "build": (b or {}).get("summary"), "has_build": b is not None, "scorer": c.scorer.status(),
                 "signin": c.shell.signin_status() if c.shell else {"open": False},
                 "prices": c.prices.status(), "now": time.time(), "class_names": CLASS_NAMES,
-                "rates": c.trade.rates.get(), "claude": self._claude_status()}
+                "rates": c.trade.rates.get(), "claude": self._claude_status(),
+                "platform": sys.platform, "voice_typing": os.name == "nt" or c.demo}
 
     def _m_save_settings(self, values: Dict[str, Any]) -> Dict[str, Any]:
         c = self._ctx
@@ -299,6 +303,30 @@ class Api:
     def _m_chat_clear(self) -> Dict[str, Any]:
         return self._ctx.claude.clear()
 
+    # saved chats (v0.4.6)
+    def _m_chat_list(self) -> Dict[str, Any]:
+        return self._ctx.claude.list_chats()
+
+    def _m_chat_open(self, chat_id: int) -> Dict[str, Any]:
+        return self._ctx.claude.open_chat(chat_id)
+
+    def _m_chat_rename(self, chat_id: int, title: str) -> Dict[str, Any]:
+        return self._ctx.claude.rename_chat(chat_id, title)
+
+    def _m_chat_delete(self, chat_id: int) -> Dict[str, Any]:
+        return self._ctx.claude.delete_chat(chat_id)
+
+    def _m_chat_delete_all(self) -> Dict[str, Any]:
+        return self._ctx.claude.delete_all_chats()
+
+    def _m_voice_typing(self) -> Dict[str, Any]:
+        """🎤: Windows voice typing (Win+H) into the focused chat box; only on Windows and only while PoeGoat
+        is the foreground window."""
+        from .voice import start_voice_typing
+        if self._ctx.demo:
+            return {"ok": True, "demo": True, "message": "Demo mode: would start Windows voice typing (Win+H)"}
+        return start_voice_typing()
+
     # ------------------------------------------------------------------ diagnostics
     def _m_diagnostics(self) -> str:
         """Text the user can paste into a bug report. No account names, cookies, keys or listings."""
@@ -348,6 +376,27 @@ class Api:
     def _m_pob_listing_dps(self, listing_id: str, slot: Any = None) -> Dict[str, Any]:
         """Opt-in exact DPS change of one weapon listing from the last search (Path of Building headless)."""
         return self._ctx.pob.listing_dps(listing_id, slot)
+
+    # ------------------------------------------------------------------ v0.4.6: passive tree, compare, respec
+    def _m_passive_tree(self) -> Dict[str, Any]:
+        """Character → Passive tree: areas, keystones, ascendancy, jewel sockets, points."""
+        return self._ctx.tree.summary()
+
+    def _m_compare_sources(self) -> Dict[str, Any]:
+        """Builds the Compare view can diff against: reference builds and snapshots (with dates)."""
+        return {"sources": self._ctx.tree.references(), "snapshots": self._ctx.trade.storage.snapshots(50)}
+
+    def _m_build_diff(self, other: str, base: str = "me") -> Dict[str, Any]:
+        """Tree / gear / skills / ascendancy / stats differences between `base` (default: you now) and `other`."""
+        if not str(other or "").strip():
+            raise QueryError("Pick a build to compare with, or paste a PoB code.")
+        return self._ctx.tree.diff(other, base or "me")
+
+    def _m_suggest_respec(self, goal: str = "balanced", reference: str = None) -> Dict[str, Any]:
+        return self._ctx.tree.suggest(goal, reference or None)
+
+    def _m_simulate_respec(self, add: Any = None, remove: Any = None, remove_orphans: bool = False) -> Dict[str, Any]:
+        return self._ctx.tree.simulate(add or [], remove or [], None, bool(remove_orphans))
 
     def _m_pob_status(self) -> Dict[str, Any]:
         st = self._ctx.pob.status()

@@ -250,6 +250,34 @@ DEMO_CHECKS = [
 ]
 
 
+def add_demo_progress_snapshot(ctx, xml: str) -> None:
+    """Demo only: an older snapshot of the DEMO build (3 levels lower, a few passives fewer, 4 days ago) so the
+    Compare view's "how am I progressing" diff has something to show."""
+    import re as _re
+    from ..passives import Tree, parse_spec
+    try:
+        tree = Tree.from_scorer(ctx.trade.scorer.mod)
+        spec = parse_spec(xml)
+        drop: list = []
+        for b in tree.removable_branches(spec):
+            if len(drop) >= 6:
+                break
+            if not set(b) & set(drop) and not tree.orphans(spec, set(spec.alloc) - set(drop) - set(b)):
+                drop += b
+        nodes = ",".join(str(n) for n in sorted(spec.alloc - set(drop)))
+        old = _re.sub(r'(<Spec [^>]*?nodes=")[^"]*"', lambda m: m.group(1) + nodes + '"', xml, count=1)
+        old = _re.sub(r'(<Build [^>]*?level=")(\d+)"', lambda m: f'{m.group(1)}{max(1, int(m.group(2)) - 3)}"', old, count=1)
+        prof = ctx.trade.profile()
+        snap = ctx.trade.scorer.snapshot(prof) if prof is not None else {}
+        snap = dict(snap, level=(snap.get("level") or spec.level) - 3)
+        sid = ctx.storage.add_snapshot("pob", snap, None, [], note="demo: earlier", code=old)
+        with ctx.storage._lock:
+            ctx.storage.db.execute("UPDATE snapshots SET created_at=? WHERE id=?", (time.time() - 4 * 86400, sid))
+            ctx.storage.db.commit()
+    except Exception:            # the demo works without it
+        pass
+
+
 DEMO_CLAUDE_KEY = "sk-ant-demo-not-a-real-key-0000wxyz"
 
 
@@ -271,6 +299,7 @@ def build_demo_context(data_dir: Path, claude: bool = True):
     st = ctx.storage
     st.set_settings({"account_name": "YourAccount#1234"})
     ctx.trade.save_pob((DEMO / "build9.xml").read_text(encoding="utf-8"))
+    add_demo_progress_snapshot(ctx, (DEMO / "build9.xml").read_text(encoding="utf-8"))
     ctx.trade.sync_character("account")                      # real sync code against mock account JSON
     st.set_settings({"last_synced": time.time() - 4 * 60})
     ctx.prices.refresh()
@@ -285,6 +314,17 @@ def build_demo_context(data_dir: Path, claude: bool = True):
         for k, r in enumerate(rows):
             st.db.execute("UPDATE price_checks SET created_at=? WHERE id=?", (now - (len(rows) - k) * 173, r["id"]))
         st.db.commit()
+    # Demo only: two earlier saved chats so the Ask Claude chat list has something to show
+    for i, (q, a) in enumerate((("Is my chaos res OK for tier 15 maps?", "Your chaos res is 0% (demo build)…"),
+                                ("Which passives could I respec for more EHP?", "Measured in Path of Building (demo)…"))):
+        ui = [{"role": "user", "parts": [{"type": "text", "text": q}]},
+              {"role": "assistant", "parts": [{"type": "text", "text": a}]}]
+        cid = st.save_chat(None, q, [{"role": "user", "content": q}, {"role": "assistant", "content": a}], ui,
+                           "claude-sonnet-5-5")
+        with st._lock:
+            st.db.execute("UPDATE chats SET created_at=?, updated_at=? WHERE id=?",
+                          (now - (2 - i) * 86400, now - (2 - i) * 86400 + 600, cid))
+            st.db.commit()
     shell.restart_hotkey()
     return ctx
 

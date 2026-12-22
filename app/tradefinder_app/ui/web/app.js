@@ -123,6 +123,8 @@ async function renderCharacter(force){
       <button class="btn btn-gold" onclick="openSync()">Paste PoB code</button></div>`; return;
   }
   if (!c.available) { el.innerHTML = errorCard('Scorer unavailable', (c.scorer && c.scorer.error) || 'The scorer could not be loaded; trade results will be sorted by price.'); return; }
+  if (S.charTab !== 'overview') { el.innerHTML = charTabs() + '<div id="ctab-body"></div>'; wireCharTabs(el);
+    (S.charTab === 'tree' ? renderTreeTab : renderCompareTab)($('#ctab-body')); return; }
   const srcTag = c.source === 'account' ? `<span class="tag tag-warn">gear from account</span>` : `<span class="tag tag-ok">PoB import</span>`;
   const nRefs = (c.refs || []).filter(r => r.used).length;
   const statsRows = c.stats.filter(s => s.value != null).map(s => statRow(s, nRefs > 0)).join('');
@@ -140,7 +142,7 @@ async function renderCharacter(force){
   const name = c.character_name && ![c.class, c.ascendancy].some(x => x && x.toLowerCase() === c.character_name.toLowerCase()) ? c.character_name : null;
   const refsPrompt = nRefs ? '' : `<div class="refs-prompt"><div><b>Compare with builds like yours.</b> On poe.ninja (PoE2 builds) filter your ascendancy and main skill, open a character and click <b>Copy PoB code</b>; paste 10–20 of them here.</div>
       <button class="btn btn-sm btn-gold" onclick="openModal('#refs-modal')">Add reference builds</button></div>`;
-  el.innerHTML = `
+  el.innerHTML = charTabs() + `
   <div class="grid">
     <div class="panel hero">
       <div><div class="hero-title"><span class="lvl">${c.level}</span><div><h2>${esc(title)}${name ? ` <span class="muted" style="font-size:16px">· ${esc(name)}</span>` : ''}</h2>
@@ -157,12 +159,13 @@ async function renderCharacter(force){
       <div class="grid" style="align-content:start">
         <div class="panel"><div class="panel-head"><h2>Blockers</h2><span class="dim" style="font-size:12px">${c.blockers.length}</span></div>
           <div class="blockers">${c.blockers.map(b => `<div class="blocker ${b.level}"><i></i><span>${esc(b.text)}${b.hint ? `<span class="blocker-hint">${esc(b.hint.split('?')[0])}? <a href="#settings" data-action="${esc(b.action || '')}">Set quest Spirit</a></span>` : ''}</span></div>`).join('') || '<div class="muted">Nothing blocking. Nice.</div>'}</div></div>
-        <div class="panel"><div class="panel-head"><h2>Snapshots</h2></div><div class="snap-list">${snaps || '<div>None yet</div>'}</div></div>
+        <div class="panel"><div class="panel-head"><h2>Snapshots</h2>${(c.snapshots || []).length > 1 ? '<button class="link-btn" data-ctab-go="compare">Compare snapshots →</button>' : ''}</div><div class="snap-list">${snaps || '<div>None yet</div>'}</div></div>
       </div>
     </div>
     <div class="panel"><div class="panel-head"><h2>Shopping list per slot</h2><span class="dim" style="font-size:12px">from the scorer's needs</span></div><div class="needs-grid">${needs}</div></div>
     <div class="panel"><div class="panel-head"><h2>Reference builds</h2><button class="btn btn-sm" onclick="openModal('#refs-modal')">Add reference builds (paste PoB codes)</button></div><div class="refs-list">${refs}</div></div>
   </div>`;
+  wireCharTabs(el);
   $$('[data-action^="settings:"]', el).forEach(a => a.onclick = e => { e.preventDefault(); go('settings'); setTimeout(() => focusSetting(a.dataset.action.split(':')[1]), 50); });
   $$('[data-find]', el).forEach(b => b.onclick = async () => { go('trade'); await waitTrade(); pickChipByScorer(b.dataset.find); });
   $$('[data-delref]', el).forEach(b => b.onclick = async () => { try { S.character = await backend.call('remove_reference', {name: b.dataset.delref}); renderCharacter(); toast('Reference removed', b.dataset.delref, 'ok', 3000); } catch (e) { toast('Could not remove', e.message, 'error'); } });
@@ -841,16 +844,165 @@ function mdBlocks(text){
   close(); return out.join('');
 }
 
+/* ---------------------------------------------------------------- character: passive tree, compare, respec (v0.4.6) */
+S.charTab = 'overview'; S.tree = null;
+S.cmp = {other: '', base: 'me', diff: null, sources: null, busy: false, sugg: null, suggBusy: false, goal: 'ehp', allStats: false, picked: []};
+const CTABS = [['overview', 'Overview'], ['tree', 'Passive tree'], ['compare', 'Compare']];
+function charTabs(){ return `<div class="tabs" role="tablist" aria-label="Character views">${CTABS.map(([k, l]) => `<button type="button" role="tab" class="tab${S.charTab === k ? ' active' : ''}" aria-selected="${S.charTab === k}" data-ctab="${k}">${l}</button>`).join('')}</div>`; }
+function wireCharTabs(el){ $$('[data-ctab],[data-ctab-go]', el).forEach(b => b.onclick = () => { S.charTab = b.dataset.ctab || b.dataset.ctabGo; renderCharacter(); $('#content').scrollTo(0, 0); }); }
+const nodeTip = n => `${n.name}${n.weapon_set ? ` (weapon set ${n.weapon_set})` : ''}${n.stats && n.stats.length ? '\n' + n.stats.join('\n') : ''}`;
+const smallChips = (arr, max = 99) => (arr || []).slice(0, max).map(x => `<span class="nchip">${esc(x.name)}${x.count > 1 ? ` <b>×${x.count}</b>` : ''}</span>`).join('') + ((arr || []).length > max ? `<span class="nchip dim">+${arr.length - max} more</span>` : '');
+async function renderTreeTab(box){
+  if (!S.tree) { box.innerHTML = `<div class="skeleton" style="height:220px"></div>`;
+    try { S.tree = await backend.call('passive_tree'); } catch (e) { box.innerHTML = errorCard('Could not read the passive tree', e.message); return; } }
+  const t = S.tree, p = t.points;
+  const ws = Object.entries(p.weapon_set || {}).map(([k, v]) => `<span class="pill">Weapon set ${k}: ${v}/${p.weapon_set_max}</span>`).join('');
+  const areas = t.areas.map(a => `<div class="area"><div class="area-head"><b>${esc(a.name)}</b><span class="dim">${a.points} pt${a.points === 1 ? '' : 's'}</span></div>
+      ${a.notables.map(n => `<div class="nrow" title="${esc(nodeTip(n))}"><span class="nk k-${esc(n.kind.split(' ')[0])}">${n.kind === 'keystone' ? 'K' : n.kind === 'jewel socket' ? 'J' : 'N'}</span><span class="nn">${esc(n.name)}${n.weapon_set ? ` <span class="tag tag-muted">set ${n.weapon_set}</span>` : ''}</span><span class="ns">${esc((n.stats || []).join(' · '))}</span></div>`).join('')}
+      ${a.small.length ? `<div class="nchips">${smallChips(a.small, 6)}</div>` : ''}</div>`).join('');
+  const asc = t.ascendancy_nodes.map(n => `<div class="nrow" title="${esc(nodeTip(n))}"><span class="nk k-asc">${n.kind === 'ascendancy notable' ? 'A' : 'a'}</span><span class="nn">${esc(n.name)}</span><span class="ns">${esc((n.stats || []).join(' · '))}</span></div>`).join('') || '<div class="muted">None</div>';
+  const keys = t.keystones.map(n => `<div class="nrow"><span class="nk k-keystone">K</span><span class="nn">${esc(n.name)}</span><span class="ns">${esc(n.stats.join(' · '))}</span></div>`).join('') || '<div class="muted">None</div>';
+  const socks = t.jewel_sockets.map(j => `<div class="nrow"><span class="nk k-jewel">J</span><span class="nn">${esc(j.jewel || 'Empty socket')}</span><span class="ns">${esc((j.jewel_mods || []).join(' · ') || ('node ' + j.id))}</span></div>`).join('') || '<div class="muted">No jewel sockets allocated.</div>';
+  const wsets = Object.entries(t.weapon_sets || {}).map(([k, d]) => `<div class="wsset"><div class="area-head"><b>Weapon set ${k} only</b><span class="dim">${d.points} pts</span></div>
+      <div class="nchips">${d.notables.map(n => `<span class="nchip gold" title="${esc(nodeTip(n))}">${esc(n.name)}</span>`).join('')}</div>
+      ${d.stat_lines.length ? `<div class="fine" style="margin-top:6px">${esc(d.stat_lines.slice(0, 8).join(' · '))}${d.stat_lines.length > 8 ? ' …' : ''}</div>` : ''}</div>`).join('');
+  box.innerHTML = `<div class="grid">
+    <div class="panel tree-head"><div><h2 class="th-title">${esc(t.ascendancy || t.class)} <span class="muted">· level ${t.level}</span></h2>
+        <div class="th-pills"><span class="pill pill-gold">${p.used} / ${p.available} points</span>${p.unspent ? `<span class="pill ${p.unspent < 0 ? 'pill-warn' : ''}">${p.unspent > 0 ? p.unspent + ' unspent' : -p.unspent + ' over'}</span>` : ''}<span class="pill">Ascendancy ${p.ascendancy}/${p.ascendancy_max}</span>${ws}<span class="pill">${t.jewel_sockets.length} jewel socket${t.jewel_sockets.length === 1 ? '' : 's'}</span></div></div>
+      <div class="hero-actions"><button class="btn btn-ghost" data-ctab-go="compare">Compare with another build</button><button class="btn btn-gold" id="tree-ask">Ask Claude about my tree</button></div></div>
+    <div class="grid cols-3 tree-grid">
+      <div class="panel span-2"><div class="panel-head"><h2>Notables by area</h2><span class="dim" style="font-size:12px">${t.areas.length} areas · hover a notable for its stats</span></div><div class="areas">${areas}</div></div>
+      <div class="grid" style="align-content:start">
+        <div class="panel"><div class="panel-head"><h2>Ascendancy</h2><span class="dim" style="font-size:12px">${p.ascendancy}/${p.ascendancy_max}</span></div>${asc}</div>
+        <div class="panel"><div class="panel-head"><h2>Keystones</h2></div>${keys}</div>
+        <div class="panel"><div class="panel-head"><h2>Jewel sockets</h2></div>${socks}</div>
+        ${wsets ? `<div class="panel"><div class="panel-head"><h2>Weapon set passives</h2></div>${wsets}</div>` : ''}
+        <div class="panel"><div class="panel-head"><h2>Small passives</h2></div><div class="nchips">${smallChips(t.small_totals, 24)}</div></div>
+      </div></div></div>`;
+  wireCharTabs(box);
+  $('#tree-ask').onclick = () => askClaude('Look at my passive tree (get_tree). Which notables are pulling the least weight, and what would you respec for more EHP without losing much DPS? Simulate it in Path of Building before recommending.');
+}
+function resetTreeViews(){ S.tree = null; Object.assign(S.cmp, {sources: null, diff: null, sugg: null, picked: []}); }
+function askClaude(text){ go('claude'); setTimeout(() => { const t = $('#chat-text'); if (t) { t.value = text; t.focus(); } }, 150); }
+const deltaCls = (d, up = true) => d == null || Math.abs(d) < 1e-9 ? '' : ((d > 0) === up ? 'v-ok' : 'v-bad');
+const LOWER_BETTER = /^Req|Cost|PerSecondCost|Penalty/;
+async function renderCompareTab(box){
+  if (!S.cmp.sources) { try { S.cmp.sources = await backend.call('compare_sources'); } catch (e) { box.innerHTML = errorCard('Could not list builds', e.message); return; } }
+  const src = S.cmp.sources, refs = src.sources.filter(x => x.kind === 'reference'), snaps = src.snapshots || [];
+  const opt = (v, l) => `<option value="${esc(v)}" ${S.cmp.other === v ? 'selected' : ''}>${esc(l)}</option>`;
+  const snapLabel = s => `${new Date(s.created_at * 1000).toLocaleDateString([], {day: 'numeric', month: 'short'})} ${clock(s.created_at)} · L${s.level || '?'} · ${s.source === 'account' ? 'account sync' : 'PoB import'}`;
+  const pick = `<div class="cmp-pick"><label class="field"><span class="label">Compare your build with</span>
+      <select id="cmp-other"><option value="">Choose a build…</option>${refs.length ? `<optgroup label="Reference builds">${refs.map(r => opt(r.id, r.label)).join('')}</optgroup>` : ''}
+        ${snaps.some(s => s.has_code) ? `<optgroup label="Your snapshots">${snaps.filter(s => s.has_code).map(s => opt('snapshot:' + s.id, snapLabel(s))).join('')}</optgroup>` : ''}<option value="paste" ${S.cmp.other === 'paste' ? 'selected' : ''}>Paste a PoB code…</option></select></label>
+      <textarea id="cmp-code" rows="2" placeholder="Paste a Path of Building code" spellcheck="false" ${S.cmp.other === 'paste' ? '' : 'hidden'}></textarea>
+      <div class="form-actions"><button class="btn btn-gold" id="cmp-go" ${S.cmp.busy ? 'disabled' : ''}>${S.cmp.busy ? 'Comparing…' : 'Compare'}</button>
+        ${refs.length ? '' : '<span class="fine" style="margin:0">No reference builds yet: add some on the Overview tab, or paste a code.</span>'}</div></div>`;
+  const snapRows = snaps.map(s => `<label class="snap-row${s.has_code ? '' : ' off'}" title="${s.has_code ? 'Tick two snapshots to compare them' : 'Saved before v0.4.6: no build to compare'}"><input type="checkbox" data-snap="${s.id}" ${s.has_code ? '' : 'disabled'} ${S.cmp.picked.includes(s.id) ? 'checked' : ''}>
+      <span>${esc(snapLabel(s))}</span><span class="dim">${esc(s.archetype || '')}</span></label>`).join('') || '<div class="muted">No snapshots yet. Every sync saves one.</div>';
+  box.innerHTML = `<div class="grid"><div class="grid cols-2 cmp-top">
+      <div class="panel"><div class="panel-head"><h2>Compare</h2><span class="dim" style="font-size:12px">tree · gear · skills · stats</span></div>${pick}</div>
+      <div class="panel"><div class="panel-head"><h2>Snapshots</h2><button class="btn btn-sm" id="cmp-snaps" ${S.cmp.picked.length === 2 ? '' : 'disabled'}>Compare the 2 ticked</button></div>
+        <p class="fine" style="margin:0 0 8px">How am I progressing? Tick two snapshots (older → newer), or pick one above to compare it with your build now.</p><div class="snap-rows">${snapRows}</div></div></div>
+    <div id="cmp-out">${S.cmp.diff ? diffHtml(S.cmp.diff) : ''}</div></div>`;
+  wireCharTabs(box);
+  $('#cmp-other').onchange = e => { S.cmp.other = e.target.value; $('#cmp-code').hidden = S.cmp.other !== 'paste'; if (S.cmp.other === 'paste') $('#cmp-code').focus(); };
+  $('#cmp-go').onclick = () => { const o = S.cmp.other === 'paste' ? $('#cmp-code').value.trim() : S.cmp.other; if (!o) { toast('Pick a build first', 'A reference build, a snapshot, or paste a PoB code.', 'warn', 3500); return; } runDiff(o, 'me'); };
+  $$('[data-snap]', box).forEach(c => c.onchange = () => { const id = Number(c.dataset.snap); S.cmp.picked = c.checked ? [...S.cmp.picked.filter(x => x !== id), id].slice(-2) : S.cmp.picked.filter(x => x !== id);
+    $$('[data-snap]', box).forEach(x => x.checked = S.cmp.picked.includes(Number(x.dataset.snap))); $('#cmp-snaps').disabled = S.cmp.picked.length !== 2; });
+  $('#cmp-snaps').onclick = () => { const when = id => (snaps.find(s => s.id === id) || {}).created_at || id;
+    const [a, b] = [...S.cmp.picked].sort((x, y) => when(x) - when(y)); runDiff('snapshot:' + b, 'snapshot:' + a); };
+  wireDiff(box);
+}
+async function runDiff(other, base){
+  S.cmp.busy = true; S.cmp.sugg = null; const b = $('#cmp-go'); if (b) { b.disabled = true; b.textContent = 'Comparing…'; }
+  try { S.cmp.diff = await backend.call('build_diff', {other, base}); S.cmp.diff._other = other; S.cmp.diff._base = base; }
+  catch (e) { toast('Could not compare', e.message, 'error'); }
+  finally { S.cmp.busy = false; if (S.page === 'character' && S.charTab === 'compare') { renderCompareTab($('#ctab-body')); setTimeout(() => $('#cmp-out') && $('#cmp-out').scrollIntoView({block: 'start', behavior: 'smooth'}), 50); } }
+}
+function clusterList(list, sign){
+  return list.length ? list.map(c => `<div class="dcl ${sign === '+' ? 'add' : 'rem'}"><div class="area-head"><b>${sign} ${esc(c.name)}</b><span class="dim">${c.points} pt${c.points === 1 ? '' : 's'}</span></div>
+    ${c.notables.map(n => `<div class="ns2" title="${esc(nodeTip(n))}"><b>${esc(n.name)}</b> ${esc((n.stats || []).join(' · '))}</div>`).join('')}
+    ${c.small.length ? `<div class="nchips">${smallChips(c.small, 5)}</div>` : ''}</div>`).join('') : '<div class="muted">Nothing</div>';
+}
+function fmtStat(v){ return v == null ? '—' : typeof v === 'number' ? fmt(v, Math.abs(v) < 10 && v % 1 ? 2 : Math.abs(v) < 100 && v % 1 ? 1 : 0) : esc(v); }
+function diffHtml(d){
+  const A = d.labels.a, B = d.labels.b, t = d.tree, asc = d.ascendancy;
+  const sa = d.summary.a, sb = d.summary.b;
+  const stats = d.stats.filter(x => S.cmp.allStats ? x.delta : x.key && (x.a != null || x.b != null));
+  const srow = x => `<tr><td>${esc(x.label)}</td><td>${fmtStat(x.a)}</td><td>${fmtStat(x.b)}</td><td class="${deltaCls(x.delta, !LOWER_BETTER.test(x.stat))}">${x.delta ? (x.delta > 0 ? '+' : '') + fmtStat(x.delta) : ''}${x.pct != null && x.delta ? ` <span class="dim">(${x.pct > 0 ? '+' : ''}${x.pct}%)</span>` : ''}</td></tr>`;
+  const gear = d.gear.map(g => g.same ? `<tr class="same"><td>${esc(g.slot)}</td><td colspan="2" class="dim">${esc(g.a)} · same</td></tr>`
+    : `<tr><td>${esc(g.slot)}</td><td><div class="gi">${esc(g.a || 'empty')}</div><div class="gi">${esc(g.b || 'empty')}</div></td><td class="mods">${(g.mods || []).slice(0, 5).map(m => m.a && m.b ? `<div>${esc(m.a)} <span class="dim">→</span> <span class="${m.delta == null ? '' : m.delta > 0 ? 'v-ok' : 'v-bad'}">${esc(m.b)}</span></div>`
+        : m.b ? `<div class="v-ok">+ ${esc(m.b)}</div>` : `<div class="v-bad">− ${esc(m.a)}</div>`).join('')}${(g.mods || []).length > 5 ? `<div class="dim">+${g.mods.length - 5} more</div>` : ''}</td></tr>`).join('');
+  const gem = x => `<b>${esc(x.skill)}</b> <span class="dim">${x.level ? 'L' + x.level : ''}${x.quality ? ' Q' + x.quality : ''} · set ${(x.sets || []).join(',')}</span>${x.supports.length ? ` <span class="dim">+ ${esc(x.supports.join(', '))}</span>` : ''}`;
+  const chg = x => { const p = []; ['level', 'quality', 'sets', 'enabled'].forEach(f => { if (x[f]) p.push(`${f} ${esc(String(x[f].a))} → ${esc(String(x[f].b))}`); });
+    if (x.supports_added && x.supports_added.length) p.push(`<span class="v-ok">+ ${esc(x.supports_added.join(', '))}</span>`);
+    if (x.supports_removed && x.supports_removed.length) p.push(`<span class="v-bad">− ${esc(x.supports_removed.join(', '))}</span>`);
+    if (x.support_levels) p.push('supports ' + Object.entries(x.support_levels).map(([k, v]) => `${esc(k)} ${v.a}→${v.b}`).join(', '));
+    return `<b>${esc(x.skill)}</b> <span class="dim">${p.join(' · ')}</span>`; };
+  const sk = d.skills;
+  const respec = S.cmp.sugg ? respecResults(S.cmp.sugg) : '';
+  return `<div class="grid diff">
+    <div class="panel diff-head"><div><h2 class="th-title">${esc(A)} <span class="muted">vs</span> ${esc(B)}</h2>
+      <div class="fine" style="margin-top:4px">${esc(sa.ascendancy || sa.class)} L${sa.level} (${esc(sa.main_skills.slice(0, 3).join(', '))}) vs ${esc(sb.ascendancy || sb.class)} L${sb.level} (${esc(sb.main_skills.slice(0, 3).join(', '))}). <span class="v-ok">Green</span> = only ${esc(B)} has it, <span class="v-bad">red</span> = only ${esc(A)}. Deltas are ${esc(B)} minus ${esc(A)}.</div></div>
+      <div class="copy-actions" ${d._base && d._base !== 'me' ? 'hidden' : ''}><label class="sel-label">Goal <select id="sugg-goal" class="sel-sm"><option value="ehp">More EHP</option><option value="balanced">Balanced</option><option value="dps">More DPS</option></select></label>
+        <button class="btn btn-ghost" id="copy-claude">Ask Claude</button><button class="btn btn-gold" id="copy-pob" ${S.cmp.suggBusy ? 'disabled' : ''}>${S.cmp.suggBusy ? 'Measuring in PoB…' : 'What should I copy?'}</button></div></div>
+    <div id="sugg-out">${S.cmp.suggBusy ? `<div class="panel status-inline"><div class="spinner"></div>Path of Building is adding each of their clusters and refunding your least valuable passives, one at a time (10–20 s the first time)…</div>` : respec}</div>
+    <div class="panel"><div class="panel-head"><h2>Passive tree</h2><span class="dim" style="font-size:12px">${esc(A)} ${t.points_a.used} pts · ${esc(B)} ${t.points_b.used} pts · ${t.shared_points} shared</span></div>
+      <div class="grid cols-2 dcols"><div><div class="dcol-h v-ok">Only ${esc(B)} · ${t.only_b_points} pts</div>${clusterList(t.only_b, '+')}</div><div><div class="dcol-h v-bad">Only ${esc(A)} · ${t.only_a_points} pts</div>${clusterList(t.only_a, '−')}</div></div>
+      <div class="asc-line"><b>Ascendancy</b> ${esc(asc.a || '—')}${asc.same_class ? '' : ` vs ${esc(asc.b || '—')}`}: ${asc.only_b.map(x => `<span class="nchip add">+ ${esc(x)}</span>`).join('')}${asc.only_a.map(x => `<span class="nchip rem">− ${esc(x)}</span>`).join('')}${!asc.only_a.length && !asc.only_b.length ? '<span class="dim">same nodes</span>' : ''}</div></div>
+    <div class="grid cols-2">
+      <div class="panel"><div class="panel-head"><h2>Stats</h2><label class="check sm"><input type="checkbox" id="cmp-all" ${S.cmp.allStats ? 'checked' : ''}> All ${d.stats.filter(x => x.delta).length} that differ</label></div>
+        <table class="stat-table diff-stats"><colgroup><col style="width:34%"><col style="width:19%"><col style="width:19%"><col style="width:28%"></colgroup><thead><tr><th>Stat</th><th title="${esc(A)}">${esc(A)}</th><th title="${esc(B)}">${esc(B)}</th><th>Δ</th></tr></thead><tbody>${stats.map(srow).join('')}</tbody></table>
+        <div class="src-note">From each build's own PoB export (its main skill).</div></div>
+      <div class="panel"><div class="panel-head"><h2>Skills</h2></div><div class="skl">
+        ${sk.added.map(x => `<div class="add">+ ${gem(x)}</div>`).join('')}${sk.removed.map(x => `<div class="rem">− ${gem(x)}</div>`).join('')}${sk.changed.map(x => `<div class="chg">~ ${chg(x)}</div>`).join('')}
+        ${sk.same.length ? `<div class="dim" style="margin-top:6px">Same: ${esc(sk.same.join(', '))}</div>` : ''}</div></div></div>
+    <div class="panel"><div class="panel-head"><h2>Gear</h2><span class="dim" style="font-size:12px">top: ${esc(A)} · below: ${esc(B)}</span></div><table class="stat-table gear-diff"><tbody>${gear}</tbody></table></div></div>`;
+}
+function wireDiff(box){
+  const d = S.cmp.diff; if (!d) return;
+  const all = $('#cmp-all', box); if (all) all.onchange = () => { S.cmp.allStats = all.checked; $('#cmp-out').innerHTML = diffHtml(d); wireDiff(box); };
+  const g = $('#sugg-goal', box); if (g) { g.value = S.cmp.goal; g.onchange = () => S.cmp.goal = g.value; }
+  const ref = d._base === 'me' ? d._other : null;
+  const cc = $('#copy-claude', box); if (cc) cc.onclick = () => askClaude(`Compare my build with ${ref && ref.length < 80 ? ref : 'the build I just compared'} (diff_builds${ref && ref.length < 80 ? ` reference="${ref}"` : ''}). What should I copy for ${({ehp: 'more EHP', dps: 'more DPS', balanced: 'more EHP and DPS'})[S.cmp.goal]}? Use suggest_respec and simulate_respec in Path of Building, and tell me the points and refund cost.`);
+  const cp = $('#copy-pob', box); if (cp) cp.onclick = async () => {
+    if (!ref) { toast('Compare with your build first', '"What should I copy?" works on your build now vs another build.', 'warn', 4500); return; }
+    S.cmp.suggBusy = true; $('#cmp-out').innerHTML = diffHtml(d); wireDiff(box);
+    try { S.cmp.sugg = await backend.call('suggest_respec', {goal: S.cmp.goal, reference: ref}); }
+    catch (e) { toast('Path of Building could not measure this', e.message, 'error', 8000); }
+    finally { S.cmp.suggBusy = false; if ($('#cmp-out')) { $('#cmp-out').innerHTML = diffHtml(d); wireDiff(box); } }
+  };
+}
+function respecCard(s, i){
+  const pob = s.pob || {}, def = pob.defence_and_attributes || {};
+  const pct = v => { const m = /\(([+-][\d.]+)%\)/.exec(v || ''); return m ? Number(m[1]) : null; };
+  const row = (label, v, up = true, always = false) => !v || (!always && !pct(v)) ? '' : `<tr><td>${esc(label)}</td><td class="rc-v">${esc(v.split('(')[0].trim())}</td><td class="${deltaCls(pct(v), up)}">${pct(v) != null ? (pct(v) > 0 ? '+' : '') + pct(v) + '%' : ''}</td></tr>`;
+  const keys = [['effective HP', 'EHP'], ['armour', 'Armour'], ['max phys hit', 'Max phys hit'], ['life', 'Life'], ['life regen /s', 'Life regen']];
+  const big = names => names.filter((n, k, a) => a.indexOf(n) === k);
+  return `<div class="respec-card"><div class="rc-head">${i != null ? `<span class="rc-n">${i + 1}</span>` : ''}<b>${esc(s.title)}</b><span class="pill">+${s.points_added} / −${s.points_refunded} pts</span></div>
+    <div class="rc-nodes">${big(s.add_names || []).map(n => `<span class="nchip add">+ ${esc(n)}</span>`).join('')}${big(s.remove_names || []).map(n => `<span class="nchip rem">− ${esc(n)}</span>`).join('')}</div>
+    <table class="stat-table mini rc-table"><tbody>${keys.map(([k, l]) => row(l, def[k], true, k === 'effective HP')).join('')}${(pob.damage || []).map(x => row(`${x.skill} DPS${x.weapon_set ? ' (set ' + x.weapon_set + ')' : ''}`, x.DPS, true, true)).join('')}</tbody></table>
+    ${(pob.requirement_problems || []).map(x => `<div class="v-bad" style="font-size:12.5px">⚠ ${esc(x)}</div>`).join('')}
+    <div class="fine" style="margin-top:6px">${s.points_refunded ? `Refund ${s.points_refunded} point${s.points_refunded === 1 ? '' : 's'}: costs gold at the Hooded One (the game shows the amount).` : 'Uses unspent points.'} ${esc(pob.engine || '')}</div></div>`;
+}
+function respecResults(r){
+  if (!r.suggestions || !r.suggestions.length) return `<div class="panel"><div class="muted">${esc(r.note || 'No respec improved this goal.')}</div></div>`;
+  return `<div class="panel"><div class="panel-head"><h2>What to copy · ${esc({ehp: 'more EHP', dps: 'more DPS', balanced: 'balanced'}[r.goal])}</h2><span class="dim" style="font-size:12px">measured in Path of Building · ${r.candidates_measured} clusters, ${r.removals_measured} refunds · ${r.seconds}s</span></div>
+    <div class="respec-grid">${r.suggestions.map(respecCard).join('')}</div>
+    <p class="fine">Skills measured: ${esc(r.skills_measured.join(', '))}. Each suggestion keeps the tree connected and within your points. ${esc(r.caveat || '')}</p></div>`;
+}
+
 /* ---------------------------------------------------------------- Ask Claude */
 const SUGGESTED = ['What should I upgrade next?', 'Find a belt that fixes my chaos res under 100 ex', 'Why am I dying at T15?'];
 const TOOL_LABEL = {search_trade: 'Searched trade', simulate_plan: 'Simulated plan', price_check: 'Checked poe.ninja', get_build_summary: 'Read your build',
   get_slot_needs: 'Read slot needs', make_trade_link: 'Built a trade link', get_character_detail: 'Read your character',
-  pob_compare_item: 'Checked Path of Building'};
+  pob_compare_item: 'Checked Path of Building', get_tree: 'Read your passive tree', diff_builds: 'Compared builds',
+  simulate_respec: 'Simulated a respec in Path of Building', find_path: 'Found a path on the tree', suggest_respec: 'Measured respec options'};
 // any tool without a label: "some_new_tool" -> "Some new tool"
 function toolLabel(name){ const n = String(name || ''); return TOOL_LABEL[n] || (n.replace(/_+/g, ' ').trim().replace(/^./, c => c.toUpperCase()) || 'Tool'); }
 S.chat = {version: -1, data: null, timer: null};
-function claudeKeyForm(){
-  const c = S.state.claude || {};
+function claudeKeyForm(withSave){
+  const c = S.state.claude || {}, st = S.state.settings || {};
   const models = (c.models || []).map(m => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
   const notes = (c.models || []).map(m => `${esc(m.label.replace('Claude ', ''))}: ${esc(m.note)}`).join(' · ');
   return `<p class="fine" style="margin-top:0">Ask Claude uses <b>your own</b> Claude API key: create one at <b>console.anthropic.com</b> → API keys. Usage is billed to your Anthropic account by Anthropic (PoeGoat adds nothing). The key is stored in Windows Credential Manager, is sent only to api.anthropic.com, and is never shown again.</p>
@@ -859,13 +1011,15 @@ function claudeKeyForm(){
         <button class="btn btn-ghost ck-test" type="button">Test</button><button class="btn btn-gold ck-save" type="button">Save</button></div>
       <span class="field-note ck-note">${c.has_key ? `Saved: <b>${esc(c.masked)}</b> in ${esc(c.backend)}.` : 'No key saved.'}</span></label>
     <div class="grid2"><label class="field"><span class="label">Model</span><select class="ck-model">${models}</select><span class="field-note">${notes}</span></label>
-      <div class="field" style="align-self:end">${c.has_key ? '<button class="btn btn-ghost btn-danger ck-remove" type="button">Remove key</button>' : ''}</div></div>`;
+      <div class="field" style="align-self:end">${c.has_key ? '<button class="btn btn-ghost btn-danger ck-remove" type="button">Remove key</button>' : ''}</div></div>
+    ${withSave ? `<div class="toggles" style="grid-template-columns:1fr;margin-bottom:4px"><label class="toggle"><input type="checkbox" id="s-save-chats" ${st.save_chats !== false ? 'checked' : ''}><span></span>Save chats on this PC (the list in Ask Claude). Off: chats are kept in memory only until PoeGoat closes. Your API key is never saved in them.</label></div>` : ''}`;
 }
 function wireClaudeKeyForm(root){
   if (!root) return;
   const note = root.querySelector('.ck-note'), keyIn = root.querySelector('.ck-key');
   const say = (html, cls = '') => { note.className = 'field-note ck-note ' + cls; note.innerHTML = html; };
-  const refresh = async st => { S.state.claude = st; if (S.page === 'claude') renderClaude(); else { root.innerHTML = (root.querySelector('.panel-head') ? root.querySelector('.panel-head').outerHTML : '') + claudeKeyForm(); wireClaudeKeyForm(root); } };
+  const refresh = async st => { S.state.claude = st; if (S.page === 'claude') renderClaude(); else { const ws = !!root.querySelector('#s-save-chats'), on = ws && root.querySelector('#s-save-chats').checked;
+    root.innerHTML = (root.querySelector('.panel-head') ? root.querySelector('.panel-head').outerHTML : '') + claudeKeyForm(ws); if (ws) root.querySelector('#s-save-chats').checked = on; wireClaudeKeyForm(root); } };
   root.querySelector('.ck-test').onclick = async e => { e.target.disabled = true; say('Testing with Anthropic…');
     try { const r = await backend.call('claude_test', {key: keyIn.value.trim() || null, model: root.querySelector('.ck-model').value}); say(`Works: ${esc(r.masked || '')} can use <b>${esc(r.model)}</b>.`, 'v-ok'); }
     catch (err) { say(esc(err.message), 'v-bad'); } finally { e.target.disabled = false; } };
@@ -888,22 +1042,65 @@ async function renderClaude(){
     wireClaudeKeyForm($('#claude-setup-form')); return;
   }
   if (!$('#chat-log', el)) {
-    el.innerHTML = `<div class="chat">
-      <div class="chat-head"><span class="dim">Model</span><select id="chat-model" class="w-auto">${(c.models || []).map(m => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>
-        <span class="dim chat-key">key ${esc(c.masked || '')}</span><span style="flex:1"></span>
-        <button class="btn btn-sm btn-ghost" id="chat-clear">Clear chat</button></div>
+    const mic = S.state.voice_typing ? `<button class="icon-btn mic" id="chat-mic" type="button" aria-label="Voice typing" title="${esc(VOICE_TIP)}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>` : '';
+    el.innerHTML = `<div class="chat-wrap"><aside class="chat-list" aria-label="Saved chats">
+        <button class="btn btn-gold btn-sm" id="chat-new" type="button">+ New chat</button>
+        <div class="cl-items" id="cl-items"></div>
+        <div class="cl-foot"><button class="link-btn danger" id="chat-delall" type="button">Delete all chats</button></div></aside>
+      <div class="chat">
+      <div class="chat-head"><span class="chat-title" id="chat-title">New chat</span><span style="flex:1"></span><span class="dim">Model</span><select id="chat-model" class="w-auto">${(c.models || []).map(m => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>
+        <span class="dim chat-key">key ${esc(c.masked || '')}</span></div>
       <div class="chat-log" id="chat-log" aria-live="polite"></div>
-      <form class="chat-input" id="chat-form" autocomplete="off"><textarea id="chat-text" rows="2" placeholder="Ask about your build, an upgrade, or a price… (Enter to send, Shift+Enter for a new line)"></textarea>
-        <button class="btn btn-gold" id="chat-send" type="submit">Send</button><button class="btn btn-danger" id="chat-stop" type="button" hidden>Stop</button></form>
-      <div class="fine chat-fine">Claude can be wrong. It never buys anything: buying is your click on the trade site. Conversation is kept in memory only until PoeGoat closes.</div></div>`;
+      <form class="chat-input" id="chat-form" autocomplete="off"><textarea id="chat-text" rows="2" placeholder="Ask about your build, an upgrade, your passive tree, or a price… (Enter to send, Shift+Enter for a new line)"></textarea>
+        ${mic}<button class="btn btn-gold" id="chat-send" type="submit">Send</button><button class="btn btn-danger" id="chat-stop" type="button" hidden>Stop</button></form>
+      <div class="fine chat-fine" id="chat-fine"></div></div></div>`;
     $('#chat-form').onsubmit = e => { e.preventDefault(); chatSend($('#chat-text').value); };
     $('#chat-text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); chatSend($('#chat-text').value); } };
     $('#chat-stop').onclick = async () => { renderChat(await backend.call('chat_stop')); };
-    $('#chat-clear').onclick = async () => { S.chat.version = -1; renderChat(await backend.call('chat_clear')); };
+    $('#chat-new').onclick = async () => { S.chat.version = -1; renderChat(await backend.call('chat_clear')); loadChatList(); $('#chat-text').focus(); };
+    $('#chat-delall').onclick = async () => { if (!S.chat.list || !S.chat.list.chats.length) { toast('No saved chats', '', 'info', 2500); return; }
+      if (!confirm(`Delete all ${S.chat.list.chats.length} saved chats? This can't be undone.`)) return;
+      try { const r = await backend.call('chat_delete_all'); S.chat.version = -1; renderChat(await backend.call('chat_poll')); showChatList(r); toast('Chats deleted', `${r.deleted} chat${r.deleted === 1 ? '' : 's'}`, 'ok', 3000); } catch (e) { toast('Could not delete', e.message, 'error'); } };
     $('#chat-model').onchange = async e => { S.state.claude = await backend.call('claude_set_model', {model: e.target.value}); };
     $('#chat-log').addEventListener('click', chatClick);
+    $('#cl-items').addEventListener('click', chatListClick);
+    if ($('#chat-mic')) $('#chat-mic').onclick = voiceTyping;
   }
+  loadChatList();
   S.chat.version = -1; renderChat(await backend.call('chat_poll'));
+}
+const VOICE_TIP = 'Windows voice typing (Win+H). First use may ask you to enable it in Windows settings.';
+async function voiceTyping(){
+  const t = $('#chat-text'); t.focus();
+  await new Promise(r => setTimeout(r, 120));          // let the focus land in the box before Win+H
+  try { const r = await backend.call('voice_typing'); if (!r.ok || r.demo) toast(r.ok ? 'Voice typing' : 'Voice typing unavailable', r.message, r.ok ? 'info' : 'warn', 5000); }
+  catch (e) { toast('Voice typing unavailable', e.message, 'error'); }
+}
+async function loadChatList(){ try { showChatList(await backend.call('chat_list')); } catch (_) {} }
+function chatWhen(ts){ const d = new Date(ts * 1000), now = new Date(); return d.toDateString() === now.toDateString() ? clock(ts) : d.toLocaleDateString([], {day: 'numeric', month: 'short'}); }
+function showChatList(r){
+  S.chat.list = r; const box = $('#cl-items'); if (!box) return;
+  const cur = S.chat.data ? S.chat.data.chat_id : r.current;
+  box.innerHTML = r.chats.length ? r.chats.map(c => `<div class="cl-item${c.id === cur ? ' active' : ''}" data-chat="${c.id}">
+      <button type="button" class="cl-open" data-open="${c.id}" title="${esc(c.title)}"><span class="cl-t">${esc(c.title)}</span><span class="cl-d">${esc(chatWhen(c.updated_at))}</span></button>
+      <span class="cl-acts"><button type="button" class="x" data-ren="${c.id}" aria-label="Rename" title="Rename">✎</button><button type="button" class="x" data-del="${c.id}" aria-label="Delete" title="Delete">✕</button></span></div>`).join('')
+    : `<div class="cl-empty">${r.saving ? 'Your chats will appear here.' : 'Saving chats is off (Settings → Ask Claude).'}</div>`;
+  $('#chat-delall').hidden = !r.chats.length;
+}
+async function chatListClick(e){
+  const o = e.target.closest('[data-open]'), rn = e.target.closest('[data-ren]'), dl = e.target.closest('[data-del]');
+  if (o) { if (S.chat.data && S.chat.data.busy) { toast('Claude is still answering', 'Wait, or press Stop.', 'warn', 3000); return; }
+    try { S.chat.version = -1; renderChat(await backend.call('chat_open', {chat_id: Number(o.dataset.open)})); } catch (err) { toast('Could not open', err.message, 'error'); } return; }
+  if (dl) { const c = S.chat.list.chats.find(x => x.id === Number(dl.dataset.del)); if (!confirm(`Delete "${c ? c.title : 'this chat'}"?`)) return;
+    try { showChatList(await backend.call('chat_delete', {chat_id: Number(dl.dataset.del)})); S.chat.version = -1; renderChat(await backend.call('chat_poll')); } catch (err) { toast('Could not delete', err.message, 'error'); } return; }
+  if (rn) { const item = rn.closest('.cl-item'), id = Number(rn.dataset.ren), c = S.chat.list.chats.find(x => x.id === id);
+    item.innerHTML = `<input class="cl-rename" value="${esc(c ? c.title : '')}" aria-label="Chat name" maxlength="120">`;
+    const inp = item.querySelector('input'); inp.focus(); inp.select();
+    const done = async save => { if (inp.dataset.done) return; inp.dataset.done = '1';
+      if (save && inp.value.trim()) { try { showChatList(await backend.call('chat_rename', {chat_id: id, title: inp.value})); renderChat(await backend.call('chat_poll')); return; } catch (err) { toast('Could not rename', err.message, 'error'); } }
+      showChatList(S.chat.list); };
+    inp.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); done(true); } if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); done(false); } };
+    inp.onblur = () => done(true); }
 }
 async function chatSend(text){
   text = String(text || '').trim(); if (!text) return;
@@ -912,8 +1109,14 @@ async function chatSend(text){
 }
 function chatPollSoon(){ clearTimeout(S.chat.timer); S.chat.timer = setTimeout(async () => { if (S.page !== 'claude') return; try { renderChat(await backend.call('chat_poll')); } catch (_) { chatPollSoon(); } }, 160); }
 function renderChat(d){
+  const wasBusy = S.chat.data && S.chat.data.busy;
   S.chat.data = d; const log = $('#chat-log'); if (!log) return;
   $('#chat-send').hidden = d.busy; $('#chat-stop').hidden = !d.busy;
+  $('#chat-title').textContent = d.title || 'New chat';
+  $('#chat-fine').textContent = 'Claude can be wrong. It never buys anything: buying is your click on the trade site. ' + (d.saving === false
+    ? 'Saving is off: this conversation is kept in memory only until PoeGoat closes (Settings → Ask Claude).'
+    : 'Chats are saved on this PC (turn off in Settings → Ask Claude); your API key is never saved in them.');
+  if ((wasBusy && !d.busy) || (S.chat.list && S.chat.list.current !== d.chat_id)) loadChatList();
   if (d.version !== S.chat.version) {
     S.chat.version = d.version;
     const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
@@ -937,6 +1140,10 @@ function toolArgs(p){
   if (p.name === 'simulate_plan') return `${(a.changes || []).length} change${(a.changes || []).length === 1 ? '' : 's'}`;
   if (p.name === 'price_check') return a.item_name || '';
   if (p.name === 'get_slot_needs') return a.slot || '';
+  if (p.name === 'find_path') return a.notable || '';
+  if (p.name === 'suggest_respec') return `${a.goal || ''}${a.reference && a.reference.length < 60 ? ' · ' + a.reference : ''}`;
+  if (p.name === 'simulate_respec') return `${(a.add || []).length ? '+ ' + a.add.join(', ') : ''}${(a.remove || []).length ? ' − ' + a.remove.join(', ') : ''}`.trim().slice(0, 90);
+  if (p.name === 'diff_builds') return a.reference && a.reference.length < 60 ? a.reference : '';
   return '';
 }
 function toolPart(p){
@@ -944,6 +1151,9 @@ function toolPart(p){
   let card = '';
   if (p.card && p.card.type === 'listings') card = `<div class="tool-card"><div class="tc-head">${esc(p.card.title)}</div>${p.card.weights ? `<div class="tc-weights">${esc(p.card.weights)}</div>` : ''}${p.card.rows.map(chatRow).join('')}</div>`;
   if (p.card && p.card.type === 'plan') card = planCard(p.card);
+  if (p.card && p.card.type === 'respec') card = `<div class="tool-card">${respecCard({title: p.card.title, add_names: p.card.add, remove_names: p.card.remove, points_added: p.card.points_added, points_refunded: p.card.points_refunded, pob: p.card.pob})}</div>`;
+  if (p.card && p.card.type === 'respec_suggestions') card = `<div class="tool-card"><div class="tc-head">Respec options for ${esc(p.card.goal)}${p.card.reference ? ' from ' + esc(p.card.reference) : ''}</div><div class="respec-grid">${p.card.suggestions.slice(0, 3).map(respecCard).join('')}</div></div>`;
+  if (p.card && p.card.type === 'diff') card = `<div class="tool-card"><div class="tc-head">${esc(p.card.a)} vs ${esc(p.card.b)}</div><div class="nchips">${p.card.only_b.map(([n, pts]) => `<span class="nchip add">+ ${esc(n)} · ${pts}</span>`).join('')}${p.card.only_a.map(([n, pts]) => `<span class="nchip rem">− ${esc(n)} · ${pts}</span>`).join('')}</div></div>`;
   if (p.card && p.card.type === 'link') card = `<div class="tool-card"><button class="btn btn-sm" data-trade-url="${esc(p.card.link)}">Open search on trade site</button></div>`;
   return `<div class="tool ${p.status}"><div class="tool-line">${icon}<b>${esc(toolLabel(p.name))}</b><span class="dim">${esc(toolArgs(p))}</span>${p.status === 'error' ? `<span class="v-bad">${esc(toolErr(p.error))}</span>` : ''}</div>${card}</div>`;
 }
@@ -1007,7 +1217,7 @@ function renderSettings(){
         <button class="btn btn-ghost btn-sm" type="button" id="btn-logs">Open logs folder</button></div>
       <p class="fine">The app never sees or stores your password and never reads cookies. Your PoB code, searches and price history stay in a local SQLite file. The trade API is unofficial: the app searches only when you click, at a human pace.</p></div>
     <div class="panel" id="claude-settings"><div class="panel-head"><h2>Ask Claude</h2><span class="tag tag-muted">optional</span></div>
-      ${claudeKeyForm()}</div>
+      ${claudeKeyForm(true)}</div>
     <div class="panel"><div class="panel-head"><h2>Build</h2></div>
       <div class="grid2">${f('s-quest-spirit', 'Quest Spirit (added to PoB)', `<input id="s-quest-spirit" type="number" min="0" max="500" step="1" value="${esc(s.quest_spirit)}">`, 'Path of Building exports often miss the Spirit from campaign quests (1.0: +30, +30, +40 = 100). It is added before blockers and scores. Set 0 if your PoB already counts it.')}
       <div></div></div>
@@ -1070,7 +1280,7 @@ async function saveSettings(){
       refresh_minutes: n('s-refresh'), window_title_must_contain: v('s-title'), tooltip_timeout_ms: n('s-tt'), tooltip_move_px: n('s-px'),
       account_name: v('s-acct').trim(), character_name: v('s-char').trim(), remember_signin: c('s-remember'),
       signin_check_at_startup: c('s-signin-startup'), quest_spirit: n('s-quest-spirit'), clipboard_watch: c('s-clip'),
-      debug_logging: c('s-debug')}});
+      debug_logging: c('s-debug'), ...($('#s-save-chats') ? {save_chats: c('s-save-chats')} : {})}});
     const hk = s._hotkey, warn = s._warning; if (s._rates) { S.state.rates = s._rates; const rl = $('#rates-line'); if (rl) rl.innerHTML = ratesLine(s._rates); }
     delete s._hotkey; delete s._warning; delete s._rates; S.state.settings = s; $('#league-chip').textContent = s.league;
     S.character = null;                         // quest Spirit / name may change the Character page
@@ -1091,7 +1301,7 @@ async function doSync(mode){
   try {
     if (mode === 'account') await backend.call('save_settings', {values: {account_name: $('#sync-account').value.trim(), character_name: $('#sync-character').value.trim()}});
     const r = await backend.call('sync_character', {mode, code: $('#sync-pob').value, character: $('#sync-character').value.trim() || null});
-    S.character = r.overview; await loadState();
+    S.character = r.overview; resetTreeViews(); await loadState();
     out.className = 'sync-result ok'; out.hidden = false;
     out.textContent = mode === 'pob' ? `Build updated: ${r.overview.archetype}` : `Synced ${r.overview.character_name}'s gear. Stats are from your last PoB import.`;
     toast('Character synced', mode === 'pob' ? 'From PoB code' : 'Gear from your account', 'ok', 3500);
@@ -1129,7 +1339,7 @@ async function checkClipboard(){
 }
 $('#btn-clip-apply').onclick = async () => {
   if (!clipOffer) return; const b = $('#btn-clip-apply'); b.disabled = true;
-  try { const r = await backend.call('clipboard_pob_apply', {hash: clipOffer.hash}); S.character = r.overview; await loadState();
+  try { const r = await backend.call('clipboard_pob_apply', {hash: clipOffer.hash}); S.character = r.overview; resetTreeViews(); await loadState();
     $('#clip-banner').hidden = true; clipOffer = null; toast('Build updated', 'From the PoB code on your clipboard', 'ok', 3500); if (S.page === 'character') renderCharacter(); }
   catch (e) { toast('Could not update the build', e.message, 'error'); } finally { b.disabled = false; }
 };

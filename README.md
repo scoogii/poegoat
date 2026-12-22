@@ -8,7 +8,7 @@ A Windows companion app for **Path of Exile 2**:
 - **Trade Finder:** search the official trade site and get every listing scored **0–10 against your own Path of Building build**, with the reasons.
 - **What-if plans:** add listings to a **Plan** and see your whole character before → after: every resistance, Str/Dex/Int against requirements, Spirit against what you reserve. Violations come with **Find fix** searches.
 - **Ask Claude** *(optional, bring your own API key)*: ask "What should I upgrade next?" and Claude reads your build, runs real trade searches through your signed-in window, checks every suggestion with the plan simulator, and shows scored listings you can open. You always click buy yourself.
-- **Character:** your build at a glance, with blockers (uncapped resistances, missing attributes, Spirit) and a shopping list per gear slot.
+- **Character:** your build at a glance, with blockers (uncapped resistances, missing attributes, Spirit) and a shopping list per gear slot; your **passive tree** by area; **Compare** with a reference build or an earlier snapshot (tree, gear, skills, stats), and **What should I copy?**: respecs measured in Path of Building.
 
 PoeGoat installs per user (no admin), shows up in the Start menu, and **updates itself** from this repository's Releases.
 
@@ -42,7 +42,7 @@ PoeGoat installs per user (no admin), shows up in the Start menu, and **updates 
 3. Pick a model: **Claude Sonnet 5.5** (default), **Haiku 5.5** (faster, cheaper) or **Opus 5.5** (most capable, costs more).
 4. Ask. Claude can read your build and slot needs, search the trade site (sign in first), price-check by name on poe.ninja, and simulate plans. Before it recommends anything that touches resistances, attributes or Spirit, it must run the plan simulator on the whole set of changes and quote its numbers.
 
-**Privacy:** the key is stored in Windows Credential Manager (or, if that isn't available, in a file encrypted with Windows DPAPI for your user). It is never written to PoeGoat's database or settings, never logged, only shown masked (`sk-ant-…1234`), and sent only to `https://api.anthropic.com`. What you type, your build summary and the tool results (listings, prices, simulated stats) are sent to Anthropic to get answers; your pathofexile.com session and cookies are not. The conversation lives in memory and is gone when PoeGoat closes. **Remove key** deletes it from the PC.
+**Privacy:** the key is stored in Windows Credential Manager (or, if that isn't available, in a file encrypted with Windows DPAPI for your user). It is never written to PoeGoat's database or settings, never logged, only shown masked (`sk-ant-…1234`), and sent only to `https://api.anthropic.com`. What you type, your build summary and the tool results (listings, prices, simulated stats) are sent to Anthropic to get answers; your pathofexile.com session and cookies are not. Chats are saved in PoeGoat's local database so you can reopen them (list on the left of Ask Claude: rename, delete, **Delete all**); the key is never saved in them. Turn **Settings → Ask Claude → Save chats** off to keep conversations in memory only until PoeGoat closes. **Remove key** deletes the key from the PC.
 
 ### 3. Updates
 

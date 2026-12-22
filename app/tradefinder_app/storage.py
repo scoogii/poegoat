@@ -5,9 +5,12 @@ Tables (the Progress module will read `snapshots`):
   builds(id, name, code, summary_json, created_at, active)
   searches(id, created_at, league, query_hash, request_json, query_json, search_id, total, link)
   listings(search_pk, position, listing_id, raw_json, price_amount, price_currency)
-  snapshots(id, created_at, source, character, level, class, ascendancy, archetype, stats_json, items_json, needs_json)
+  snapshots(id, created_at, source, character, level, class, ascendancy, archetype, stats_json, items_json, needs_json,
+            note, code)   code (v0.4.6): the PoB code of the build at that time, for tree/build diffs
   price_checks(id, created_at, item, rarity, kind, title, lines_json, ex, stack, league)
   plans(id, name, changes_json, updated_at, active)   what-if plan tray (Trade Finder)
+  chats(id, title, created_at, updated_at, model, api_json, ui_json)   saved Ask Claude chats (v0.4.6; never the
+            API key: chat.py redacts it, and thinking blocks are stripped before saving)
 
 Never stores passwords or cookies. Listing JSON is stored with any *token*/whisper fields removed.
 """
@@ -42,6 +45,9 @@ CREATE TABLE IF NOT EXISTS snapshots (
 CREATE TABLE IF NOT EXISTS price_checks (
   id INTEGER PRIMARY KEY AUTOINCREMENT, created_at REAL NOT NULL, item TEXT, rarity TEXT, kind TEXT,
   title TEXT, lines_json TEXT, ex REAL, stack INTEGER, league TEXT);
+CREATE TABLE IF NOT EXISTS chats (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+  model TEXT, api_json TEXT NOT NULL, ui_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS plans (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, changes_json TEXT NOT NULL, updated_at REAL NOT NULL,
   active INTEGER NOT NULL DEFAULT 1);
@@ -82,6 +88,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # Ask Claude (the API key itself is NEVER stored here; see assistant/keystore.py)
     "claude_model": "claude-sonnet-5-5",
     "pob_listing_dps": False,              # v0.4.4: also run Path of Building on weapon listings (slower)
+    "save_chats": True,                    # v0.4.6: keep Ask Claude chats in this database (off = memory only)
     "last_ui_version": None,               # clears WebView2's HTTP caches once after an update (ui/webcache.py)
     "settings_rev": 1,                     # bumped by Storage._migrate_settings
 }
@@ -108,8 +115,15 @@ class Storage:
             self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        self._migrate_schema()
         self.db.commit()
         self._migrate_settings()
+
+    def _migrate_schema(self) -> None:
+        """v0.4.6: snapshots keep the build's PoB code (diff any two snapshots)."""
+        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(snapshots)")}
+        if "code" not in cols:
+            self.db.execute("ALTER TABLE snapshots ADD COLUMN code TEXT")
 
     def _migrate_settings(self) -> None:
         """v0.4.1: old defaults (30 results = 3 fetches at once, 2 min cache) -> 20 (lazy) and 5 min."""
@@ -202,22 +216,38 @@ class Storage:
 
     # ---------------------------------------------------------------- snapshots (Progress module history)
     def add_snapshot(self, source: str, snap: Dict[str, Any], character: Optional[str] = None,
-                     needs: Optional[List[Dict[str, Any]]] = None, note: str = "") -> int:
+                     needs: Optional[List[Dict[str, Any]]] = None, note: str = "", code: Optional[str] = None) -> int:
         with self._lock:
             cur = self.db.execute(
                 "INSERT INTO snapshots(created_at, source, character, level, class, ascendancy, archetype, stats_json,"
-                " items_json, needs_json, note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                " items_json, needs_json, note, code) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (time.time(), source, character, snap.get("level"), snap.get("class"), snap.get("ascendancy"),
                  snap.get("archetype"), json.dumps(snap.get("stats", {})), json.dumps(snap.get("items", {})),
-                 json.dumps(needs or []), note))
+                 json.dumps(needs or []), note, code))
             self.db.commit()
             return int(cur.lastrowid)
 
     def snapshots(self, limit: int = 50) -> List[Dict[str, Any]]:
         with self._lock:
-            rows = self.db.execute("SELECT id, created_at, source, character, level, archetype, note FROM snapshots "
-                                   "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        return [dict(r) for r in rows]
+            rows = self.db.execute("SELECT id, created_at, source, character, level, ascendancy, archetype, note, "
+                                   "code IS NOT NULL AS has_code FROM snapshots ORDER BY created_at DESC, id DESC LIMIT ?",
+                                   (limit,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["has_code"] = bool(d["has_code"])
+            out.append(d)
+        return out
+
+    def snapshot(self, sid: int) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            r = self.db.execute("SELECT * FROM snapshots WHERE id=?", (int(sid),)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        for k in ("stats_json", "items_json", "needs_json"):
+            d[k[:-5]] = json.loads(d.pop(k) or "null")
+        return d
 
     # ---------------------------------------------------------------- price check history
     def add_price_check(self, e: Dict[str, Any]) -> None:
@@ -255,3 +285,59 @@ class Storage:
                 self.db.execute("INSERT INTO plans(name, changes_json, updated_at, active) VALUES(?,?,?,1)",
                                 (name, data, time.time()))
             self.db.commit()
+
+    # ---------------------------------------------------------------- saved Ask Claude chats (v0.4.6)
+    def save_chat(self, chat_id: Optional[int], title: str, api_messages: List[Dict[str, Any]],
+                  ui: List[Dict[str, Any]], model: Optional[str] = None) -> int:
+        """Insert (chat_id None) or update a chat; returns its id."""
+        now = time.time()
+        a, u = json.dumps(api_messages, default=str), json.dumps(ui, default=str)
+        with self._lock:
+            if chat_id is not None and self.db.execute("SELECT 1 FROM chats WHERE id=?", (int(chat_id),)).fetchone():
+                self.db.execute("UPDATE chats SET api_json=?, ui_json=?, updated_at=?, model=? WHERE id=?",
+                                (a, u, now, model, int(chat_id)))
+                cid = int(chat_id)
+            else:
+                cur = self.db.execute("INSERT INTO chats(title, created_at, updated_at, model, api_json, ui_json) "
+                                      "VALUES(?,?,?,?,?,?)", (title or "Chat", now, now, model, a, u))
+                cid = int(cur.lastrowid)
+            self.db.commit()
+        return cid
+
+    def list_chats(self, limit: int = 200) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self.db.execute("SELECT id, title, created_at, updated_at, model FROM chats "
+                                   "ORDER BY updated_at DESC, id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_chat(self, chat_id: int) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            r = self.db.execute("SELECT * FROM chats WHERE id=?", (int(chat_id),)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        d["api_messages"] = json.loads(d.pop("api_json") or "[]")
+        d["ui"] = json.loads(d.pop("ui_json") or "[]")
+        return d
+
+    def rename_chat(self, chat_id: int, title: str) -> bool:
+        title = " ".join(str(title or "").split())[:120]
+        if not title:
+            raise ValueError("Give the chat a name.")
+        with self._lock:
+            n = self.db.execute("UPDATE chats SET title=? WHERE id=?", (title, int(chat_id))).rowcount
+            self.db.commit()
+        return n > 0
+
+    def delete_chat(self, chat_id: int) -> bool:
+        with self._lock:
+            n = self.db.execute("DELETE FROM chats WHERE id=?", (int(chat_id),)).rowcount
+            self.db.commit()
+        return n > 0
+
+    def delete_all_chats(self) -> int:
+        with self._lock:
+            n = self.db.execute("DELETE FROM chats").rowcount
+            self.db.commit()
+            self.db.execute("VACUUM") if self.path != ":memory:" else None
+        return n

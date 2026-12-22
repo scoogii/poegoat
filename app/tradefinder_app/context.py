@@ -37,6 +37,7 @@ class AppContext:
     claude: Any = None                # assistant.chat.ChatSession (one conversation per session)
     shell: Any = None
     pob: Any = None                   # pobcompare.PobService (Path of Building's engine, headless)
+    tree: Any = None                  # treeservice.TreeService (passive tree, diffs, respec; v0.4.6)
     demo: bool = False
     extra: Dict[str, Any] = field(default_factory=dict)
 
@@ -74,4 +75,6 @@ def build_context(transport: Transport, data_dir: Optional[Path] = None, *, demo
     from .pobcompare import PobService
     ctx.pob = PobService(trade)               # starts LuaJIT only when first asked for a number
     trade.pob_weights = ctx.pob.weapon_weights  # "Best for my build" weapon weights from PoB (falls back itself)
+    from .treeservice import TreeService
+    ctx.tree = TreeService(trade, ctx.pob)
     return ctx
