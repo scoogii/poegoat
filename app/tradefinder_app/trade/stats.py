@@ -82,6 +82,11 @@ STATS: Dict[str, StatDef] = {s.key: s for s in [
             source="ee2", note="local weapon mod; the trade site compares the average of the two numbers"),
     StatDef("ele_dmg_attacks", "% increased Elemental Damage with Attacks", None, "explicit.stat_387439868", "%",
             source="ee2"),
+    # local weapon physical mods (EE2 stats.ndjson, commit a025aeb): Oil Grenade converts physical to fire
+    StatDef("phys_local", "% increased Physical Damage (weapon)", None, "explicit.stat_1509134228", "%",
+            source="ee2", note="local weapon mod, e.g. Redemption's increased Physical Damage"),
+    StatDef("added_phys_local", "Adds Physical Damage (weapon, avg)", None, "explicit.stat_1940865751",
+            source="ee2", note="local weapon mod; the trade site compares the average of the two numbers"),
     # grenade weapons (crossbows, cannons): EE2 stats.ndjson, commit a025aeb
     StatDef("grenade_proj", "Grenade Skills Fire additional Projectiles", None, "explicit.stat_1980802737",
             source="ee2", note="'Grenade Skills Fire an additional Projectile' counts as 1"),
@@ -103,6 +108,7 @@ SHORT_LABELS: Dict[str, str] = {
     "added_fire_attacks": "Added fire (attacks)", "added_fire_local": "Added fire (weapon)",
     "ele_dmg_attacks": "Ele dmg w/ attacks", "grenade_proj": "Extra grenade", "grenade_twice": "Grenade twice %",
     "grenade_cdr": "Grenade CDR", "grenade_dmg": "Grenade dmg %",
+    "phys_local": "Phys dmg % (weapon)", "added_phys_local": "Added phys (weapon)",
 }
 
 

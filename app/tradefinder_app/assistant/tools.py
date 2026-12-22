@@ -71,12 +71,23 @@ TOOL_DEFS: List[Dict[str, Any]] = [
                     "the build and returns the best N with score, verdict, reasons, price (and price in exalted), "
                     "listing_id and an open_link the USER can click. It never buys anything. If the user isn't "
                     "signed in it returns error not_signed_in: then ask the user to click 'Open sign-in window' "
-                    "(bottom left) and sign in. Stats are minimums; keep to 2-4 stats or nothing matches. "
+                    "(bottom left) and sign in. It CAN search uniques: pass unique_name (e.g. 'Redemption') and stats to "
+                    "compare rolls. Stats are minimums (or {min, max}); keep to 2-4 stats or nothing matches. "
                     f"Stat names: {_STATS_DOC}.",
      "input_schema": {"type": "object", "properties": {
          "slot": {"type": "string", "enum": TRADE_SLOTS, "description": "item slot / category to search"},
-         "stats": {"type": "object", "additionalProperties": {"type": "number"},
-                   "description": "stat name -> minimum, e.g. {\"life\": 80, \"chaos_res\": 15}"},
+         "stats": {"type": "object",
+                   "additionalProperties": {"anyOf": [{"type": "number"},
+                                                      {"type": "object", "properties": {
+                                                          "min": {"type": "number"}, "max": {"type": "number"}}}]},
+                   "description": "stat name -> minimum, or {\"min\": x, \"max\": y}, e.g. "
+                                  "{\"life\": 80, \"chaos_res\": {\"min\": 15}}"},
+         "unique_name": {"type": "string", "description": "search ONE unique by its exact name, e.g. 'Redemption' "
+                                                          "(rarity becomes unique; combine with stats such as "
+                                                          "phys_local to find better rolls)"},
+         "base_type": {"type": "string", "description": "exact base type, e.g. 'Trarthan Cannon', 'Amethyst Ring'"},
+         "rarity": {"type": "string", "enum": ["nonunique", "unique", "any"],
+                    "description": "default nonunique (rare/magic/normal); 'unique' for uniques"},
          "max_price_ex": {"type": "number", "description": "budget in exalted orbs (exalted-equivalent); omit for no budget"},
          "instant_buyout": {"type": "boolean", "description": "only instant buyout (merchant) listings; default true"},
          "top_n": {"type": "integer", "minimum": 1, "maximum": TOP_N_MAX, "description": "how many to return (default 5)"},
@@ -90,9 +101,11 @@ TOOL_DEFS: List[Dict[str, Any]] = [
      "description": "Builds a prefilled trade-site search link (no request is made) for the same parameters as "
                     "search_trade. Use it when the user wants to browse themselves or isn't signed in.",
      "input_schema": {"type": "object", "properties": {
-         "query": {"type": "object", "description": "same fields as search_trade: slot, stats, max_price_ex, instant_buyout",
+         "query": {"type": "object", "description": "same fields as search_trade: slot, stats, unique_name, base_type, rarity, max_price_ex, instant_buyout",
                    "properties": {"slot": {"type": "string", "enum": TRADE_SLOTS},
-                                  "stats": {"type": "object", "additionalProperties": {"type": "number"}},
+                                  "stats": {"type": "object"},
+                                  "unique_name": {"type": "string"}, "base_type": {"type": "string"},
+                                  "rarity": {"type": "string", "enum": ["nonunique", "unique", "any"]},
                                   "max_price_ex": {"type": "number"}, "instant_buyout": {"type": "boolean"}},
                    "required": ["slot"]}}, "required": ["query"]}},
     {"name": "price_check",
@@ -139,9 +152,26 @@ def build_request(q: Dict[str, Any]) -> Dict[str, Any]:
         key = _stat_key(k)
         if not key:
             raise QueryError(f"unknown stat {k!r}; use one of {_STATS_DOC}")
-        stats.append({"key": key, "min": None if v is None else float(v)})
+        lo = hi = None
+        if isinstance(v, dict):
+            lo, hi = v.get("min"), v.get("max")
+        elif v is not None:
+            lo = v
+        stats.append({"key": key, "min": None if lo is None else float(lo),
+                      "max": None if hi is None else float(hi)})
+    name = str(q.get("unique_name") or "").strip() or None
+    base = str(q.get("base_type") or "").strip() or None
+    rarity = str(q.get("rarity") or "").lower() or ("unique" if name else "nonunique")
+    if rarity not in ("nonunique", "unique", "any"):
+        raise QueryError("rarity must be nonunique, unique or any")
+    if name and rarity == "nonunique":
+        rarity = "unique"                       # a unique's name only matches uniques
     out = {"slot": slot, "stats": stats, "max_price": q.get("max_price_ex"), "currency": None,
-           "instant_only": q.get("instant_buyout", True) is not False, "rarity": "nonunique"}
+           "instant_only": q.get("instant_buyout", True) is not False, "rarity": rarity}
+    if name:
+        out["name"] = name
+    if base:
+        out["base_type"] = base
     if q.get("target_slot"):
         out["target_slot"] = str(q["target_slot"])
     return out
@@ -278,8 +308,20 @@ class ToolRunner:
         except Exception:
             return False
 
+    def _unique_base(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        """The trade site matches a unique by name + base; fill the base from poe.ninja when we know it."""
+        if req.get("name") and not req.get("base_type"):
+            db = getattr(getattr(self.ctx, "prices", None), "db", None)
+            try:
+                e = db.find_unique(req["name"], "") if db is not None else None
+            except Exception:
+                e = None
+            if e and e.get("base"):
+                req["base_type"] = e["base"]
+        return req
+
     def _t_search_trade(self, a, progress):
-        req = build_request(a)
+        req = self._unique_base(build_request(a))
         if not self._signed_in():
             return {"error": "not_signed_in",
                     "message": "The user is not signed in to pathofexile.com in PoeGoat. Ask them to click "
@@ -327,7 +369,7 @@ class ToolRunner:
 
     def _t_make_trade_link(self, a, progress):
         q = a.get("query") if isinstance(a.get("query"), dict) else a
-        p = self.ctx.trade.preview(build_request(q))
+        p = self.ctx.trade.preview(self._unique_base(build_request(q)))
         return {"link": p["link"], "note": "Prefilled search; nothing was requested from the site."}, \
             {"type": "link", "title": "Trade search link", "link": p["link"]}
 

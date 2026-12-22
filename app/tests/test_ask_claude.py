@@ -421,3 +421,35 @@ class KeyStorageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SearchTradeUniques(unittest.TestCase):
+    """Ask Claude can search one unique by name and compare rolls (it told a user it couldn't, v0.4.4)."""
+
+    def test_unique_name_query(self):
+        from tradefinder_app.assistant.tools import build_request, TOOL_DEFS
+        from tradefinder_app.trade.query import SearchRequest, build_query
+        r = build_request({"slot": "crossbow", "unique_name": "Redemption", "base_type": "Trarthan Cannon",
+                           "stats": {"phys_local": {"min": 355}}, "max_price_ex": 60})
+        self.assertEqual(r["rarity"], "unique")
+        q = build_query(SearchRequest.from_dict(r))["query"]
+        self.assertEqual((q["name"], q["type"]), ("Redemption", "Trarthan Cannon"))
+        self.assertEqual(q["filters"]["type_filters"]["filters"]["rarity"]["option"], "unique")
+        self.assertEqual(q["stats"][0]["filters"][0], {"id": "explicit.stat_1509134228", "value": {"min": 355}})
+        props = next(t for t in TOOL_DEFS if t["name"] == "search_trade")["input_schema"]["properties"]
+        self.assertIn("unique_name", props)
+
+    def test_min_max_and_rarity(self):
+        from tradefinder_app.assistant.tools import build_request
+        r = build_request({"slot": "ring", "stats": {"life": {"min": 80, "max": 120}, "chaos_res": 10}})
+        self.assertEqual(r["rarity"], "nonunique")
+        self.assertEqual(r["stats"][0], {"key": "life", "min": 80.0, "max": 120.0})
+        self.assertEqual(r["stats"][1], {"key": "chaos_res", "min": 10.0, "max": None})
+
+    def test_base_filled_from_poe_ninja(self):
+        from types import SimpleNamespace
+        from tradefinder_app.assistant.tools import ToolRunner
+        db = SimpleNamespace(find_unique=lambda n, b: {"name": n, "base": "Trarthan Cannon"})
+        tr = ToolRunner(SimpleNamespace(prices=SimpleNamespace(db=db)))
+        req = tr._unique_base({"slot": "crossbow", "name": "Redemption"})
+        self.assertEqual(req["base_type"], "Trarthan Cannon")
