@@ -12,6 +12,7 @@ before it can be published (see RELEASING.md).
 - Ask Claude scores the top 20 listings of a best search (weapons also get Path of Building's DPS change), tells you what it optimised for, and checks its top weapon picks in Path of Building before recommending one. Ask for "the cheapest" to get a price-sorted search.
 
 **Fixes**
+- Ask Claude no longer fails with "Invalid `signature` in `thinking` block" after you sync your build (or switch model) in the middle of a chat.
 - Ask Claude kept recommending weak weapons: it only ever saw the 10 cheapest listings that barely met the minimums. Its searches are now best-first.
 - Ask Claude's progress lines say what it's doing ('Read your character', 'Checked Path of Building') instead of tool names, and the update notice no longer covers Save settings.
 - Ask Claude can now search for a specific unique, like **Redemption**, and compare rolls (for example "Redemption with 355%+ increased Physical Damage under 60 ex"). It used to say its search couldn't filter uniques.

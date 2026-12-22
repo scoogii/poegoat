@@ -126,6 +126,20 @@ def profile_summary(trade: Any) -> str:
     return "\n".join(lines)
 
 
+def strip_old_thinking(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Copy of the history with thinking/redacted_thinking blocks removed from assistant turns."""
+    out: List[Dict[str, Any]] = []
+    for m in messages:
+        c = m.get("content")
+        if m.get("role") == "assistant" and isinstance(c, list):
+            kept = [b for b in c if not (isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking"))]
+            if not kept:
+                kept = [{"type": "text", "text": "(no text)"}]
+            m = {**m, "content": kept}
+        out.append(m)
+    return out
+
+
 class ChatSession:
     def __init__(self, ctx: Any, client: ClaudeClient, key_for_redaction: Callable[[], Optional[str]],
                  tools: Optional[ToolRunner] = None, run_async: bool = True,
@@ -222,7 +236,10 @@ class ChatSession:
     def _run(self, text: str) -> None:
         self._run_gen = self.gen
         snapshot = list(self.api_messages)
-        msgs = snapshot + [{"role": "user", "content": text}]
+        # Earlier turns go back WITHOUT their thinking blocks: their signatures are bound to the exact
+        # conversation they came from, and the system prompt changes when the build is synced, the model
+        # is switched or a question ended early. The API accepts past turns without thinking.
+        msgs = strip_old_thinking(snapshot) + [{"role": "user", "content": text}]
         system = self.system_prompt()
         if hasattr(self.tools, "begin_question"):
             self.tools.begin_question()                   # resets the per-question search budget

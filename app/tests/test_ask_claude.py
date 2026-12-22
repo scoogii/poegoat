@@ -453,3 +453,18 @@ class SearchTradeUniques(unittest.TestCase):
         tr = ToolRunner(SimpleNamespace(prices=SimpleNamespace(db=db)))
         req = tr._unique_base({"slot": "crossbow", "name": "Redemption"})
         self.assertEqual(req["base_type"], "Trarthan Cannon")
+
+
+class OldThinkingStripped(unittest.TestCase):
+    """Past turns are sent without thinking blocks (signature bound to a different conversation, v0.4.4)."""
+
+    def test_strip(self):
+        from tradefinder_app.assistant.chat import strip_old_thinking
+        hist = [{"role": "user", "content": "hi"},
+                {"role": "assistant", "content": [{"type": "thinking", "thinking": "x", "signature": "s"},
+                                                  {"type": "text", "text": "hello"}]},
+                {"role": "assistant", "content": [{"type": "redacted_thinking", "data": "d"}]}]
+        out = strip_old_thinking(hist)
+        self.assertEqual(out[1]["content"], [{"type": "text", "text": "hello"}])
+        self.assertEqual(out[2]["content"], [{"type": "text", "text": "(no text)"}])
+        self.assertEqual(hist[1]["content"][0]["type"], "thinking")     # original history untouched
