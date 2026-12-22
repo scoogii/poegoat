@@ -91,6 +91,20 @@ const tests = {
     assert.strictEqual(f.corrupted, 'no'); assert.strictEqual(f.sale, 'any'); assert.strictEqual(f.currency, '');
     assert.strictEqual(f.keep_caps, true);
   },
+  'Fill from my build sorts by Best; weight edits round-trip; Clear goes back to cheapest'(){
+    let f = TF.emptyFilters();
+    assert.strictEqual(f.sort, 'cheapest'); assert.strictEqual(TF.toRequest(f).sort, 'cheapest');
+    f = TF.fillFromChip(f, CHIP, 85);
+    assert.strictEqual(f.sort, 'best');
+    f = TF.setWeight(f, 'life', '2.5'); f = TF.setWeight(f, 'chaos_res', 0); f = TF.setWeight(f, 'life', 3);
+    const r = TF.toRequest(f);
+    assert.deepStrictEqual(r.weights, [{key: 'chaos_res', weight: 0}, {key: 'life', weight: 3}]);
+    assert.strictEqual(r.weights_auto, true); assert.strictEqual(r.sort, 'best');
+    assert.deepStrictEqual(TF.fromRequest(r, CHIP.why), f);
+    assert.deepStrictEqual(TF.setWeight(f, 'life', '').weights, [{key: 'chaos_res', weight: 0}]);   // empty = the build's
+    assert.strictEqual(TF.clear(f).filters.sort, 'cheapest');
+    assert.deepStrictEqual(TF.sectionCounts(f), TF.sectionCounts({...f, sort: 'cheapest'}));       // a sort, not a filter
+  },
   'group edits'(){
     let f = TF.emptyFilters();
     f = TF.addStat(f, 0, 'life'); f = TF.addStat(f, 0, 'life');
