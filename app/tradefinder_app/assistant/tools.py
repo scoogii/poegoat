@@ -7,17 +7,20 @@ import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..trade.cancel import CancelToken
-from ..trade.client import FIRST_PAGE
+from ..trade.client import DEFAULT_MAX_RESULTS, FIRST_PAGE
 from ..service import restrictive_filters
 from ..trade.query import QueryError, SearchRequest
 from ..trade.stats import SLOTS, STAT_ALIASES, STATS
+from ..trade.weights import WEIGHT_IDS
 
 GEAR_SLOTS = ["Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt", "Weapon 1"]
 TRADE_SLOTS = [k for k in SLOTS if k != "any"]
 TOP_N_DEFAULT, TOP_N_MAX = 5, 8
 MAX_SEARCHES = 4          # search_trade calls per question (enforced below; also stated in the system prompt)
+BEST_RESULTS = DEFAULT_MAX_RESULTS   # sort=best fetches and scores this many (2 fetch calls through the limiter)
 
 _STATS_DOC = ", ".join(sorted(STATS))
+_WEIGHT_DOC = ", ".join(sorted(WEIGHT_IDS))
 # Slots incl. weapon set 2 (PoB names: "Weapon 1 Swap" is the main hand of weapon set 2)
 SET_SLOTS = ["Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap"]
 NEEDS_SLOTS = GEAR_SLOTS + SET_SLOTS
@@ -69,10 +72,18 @@ TOOL_DEFS: List[Dict[str, Any]] = [
      "description": "Runs a REAL search on the official PoE2 trade site through the user's signed-in PoeGoat window "
                     "(rate-limited, the same as clicking Search in Trade Finder), scores every listing 0-10 against "
                     "the build and returns the best N with score, verdict, reasons, price (and price in exalted), "
-                    "listing_id and an open_link the USER can click. It never buys anything. If the user isn't "
+                    "listing_id and an open_link the USER can click. It never buys anything. "
+                    "sort='best' (default) is like Path of Building's 'Find better item': the site ranks listings by "
+                    "a weighted sum of the stats that matter for this build and slot (weights from the build, for "
+                    "weapons calibrated with Path of Building's DPS), within max_price_ex, so you get the BEST items "
+                    "in budget, not the cheapest junk that barely meets the minimums. It fetches the top "
+                    f"{BEST_RESULTS}, scores all of them (weapons also get Path of Building's DPS change), ranks them "
+                    "and returns the weights it used. sort='cheapest' sorts by price: only when the user asks for "
+                    "the cheapest item that meets the stats. Stats are hard minimums (or {min, max}); with sort=best "
+                    "keep them to what's truly required (the weights do the ranking). If the user isn't "
                     "signed in it returns error not_signed_in: then ask the user to click 'Open sign-in window' "
-                    "(bottom left) and sign in. It CAN search uniques: pass unique_name (e.g. 'Redemption') and stats to "
-                    "compare rolls. Stats are minimums (or {min, max}); keep to 2-4 stats or nothing matches. "
+                    "(bottom left) and sign in. It CAN search uniques: pass unique_name (e.g. 'Redemption') to "
+                    "compare rolls. "
                     f"Stat names: {_STATS_DOC}.",
      "input_schema": {"type": "object", "properties": {
          "slot": {"type": "string", "enum": TRADE_SLOTS, "description": "item slot / category to search"},
@@ -94,19 +105,34 @@ TOOL_DEFS: List[Dict[str, Any]] = [
          "target_slot": {"type": "string", "enum": NEEDS_SLOTS,
                          "description": "the equipped item to score against, e.g. 'Weapon 1 Swap' for a weapon "
                                         "set 2 (swap) weapon, 'Ring 2'; default: chosen from the category"},
-         "pob_dps": {"type": "boolean", "description": "weapons only: also run Path of Building on the top results "
-                                                        "for the exact DPS change (slower; default false)"}},
+         "pob_dps": {"type": "boolean", "description": "weapons only, sort=cheapest: also run Path of Building on the "
+                                                        "top results for the exact DPS change (sort=best weapons "
+                                                        "always get it)"},
+         "sort": {"type": "string", "enum": ["best", "cheapest"],
+                  "description": "best (default): the best items for this build within the budget, ranked by a "
+                                 "weighted sum of build-relevant stats; cheapest: by price (only when the user "
+                                 "wants the cheapest)"},
+         "weights": {"type": "object", "additionalProperties": {"type": "number"},
+                     "description": "sort=best only: override or add stat weights, stat name -> importance "
+                                    "(1 = average, 2 = twice as important, 0 = ignore). Merged over the build's "
+                                    f"own weights. Weightable: {_WEIGHT_DOC}"},
+         "keep_res_capped": {"type": "boolean", "description": "add the resistance minimums that keep your caps when "
+                                                                "this item replaces the current one (default: true "
+                                                                "with sort=best)"}},
          "required": ["slot"]}},
     {"name": "make_trade_link",
      "description": "Builds a prefilled trade-site search link (no request is made) for the same parameters as "
                     "search_trade. Use it when the user wants to browse themselves or isn't signed in.",
      "input_schema": {"type": "object", "properties": {
-         "query": {"type": "object", "description": "same fields as search_trade: slot, stats, unique_name, base_type, rarity, max_price_ex, instant_buyout",
+         "query": {"type": "object", "description": "same fields as search_trade: slot, stats, unique_name, base_type, "
+                                                   "rarity, max_price_ex, instant_buyout, sort, weights, target_slot",
                    "properties": {"slot": {"type": "string", "enum": TRADE_SLOTS},
                                   "stats": {"type": "object"},
                                   "unique_name": {"type": "string"}, "base_type": {"type": "string"},
                                   "rarity": {"type": "string", "enum": ["nonunique", "unique", "any"]},
-                                  "max_price_ex": {"type": "number"}, "instant_buyout": {"type": "boolean"}},
+                                  "max_price_ex": {"type": "number"}, "instant_buyout": {"type": "boolean"},
+                                  "sort": {"type": "string", "enum": ["best", "cheapest"]},
+                                  "weights": {"type": "object"}, "target_slot": {"type": "string"}},
                    "required": ["slot"]}}, "required": ["query"]}},
     {"name": "price_check",
      "description": "Looks up an item's current price from poe.ninja (the data PoeGoat's price check uses): "
@@ -174,6 +200,44 @@ def build_request(q: Dict[str, Any]) -> Dict[str, Any]:
         out["base_type"] = base
     if q.get("target_slot"):
         out["target_slot"] = str(q["target_slot"])
+    sort = str(q.get("sort") or "best").lower()
+    if sort not in ("best", "cheapest"):
+        raise QueryError("sort must be best or cheapest")
+    out["sort"] = sort
+    if sort == "best":
+        weights = {}
+        for k, v in (q.get("weights") or {}).items():
+            key = _stat_key(k)
+            if key not in WEIGHT_IDS:
+                raise QueryError(f"can't weight {k!r}; weightable stats: {_WEIGHT_DOC}")
+            weights[key] = float(v)
+        out["weights"] = weights
+    keep = q.get("keep_res_capped")
+    out["keep_caps"] = (sort == "best") if keep is None else bool(keep)
+    return out
+
+
+def _pob_rank(r: Dict[str, Any]):
+    """Weapons in a best search: requirement fails last, then Path of Building's DPS change, then score."""
+    dps = (r.get("pob") or {}).get("dps_change_pct")
+    return (bool(r.get("fails")) or bool(r.get("filter_mismatch")), dps is None, -(dps or 0.0), -(r.get("score") or 0.0))
+
+
+def _weights_for_claude(w: Dict[str, Any]) -> Dict[str, Any]:
+    """The weights a best search used, compact, so Claude can say what it optimised for."""
+    if not w.get("active"):
+        return {"note": w.get("note")}
+    why = w.get("why") or {}
+    out: Dict[str, Any] = {"source": w.get("source_label"), "for_slot": w.get("slot"),
+                           "compared_with": w.get("current"),
+                           "weights": [dict({"stat": x["key"], "weight": x["weight"]},
+                                            **({"why": why[x["key"]]} if why.get(x["key"]) else {}))
+                                       for x in w.get("weights") or []],
+                           "min_weighted_total": w.get("min")}
+    if w.get("notes"):
+        out["notes"] = w["notes"][:3]
+    if w.get("note"):
+        out["note"] = w["note"]
     return out
 
 
@@ -333,20 +397,27 @@ class ToolRunner:
                                "results you already have; the user can ask a follow-up for more searches."}, None
         self.searches += 1
         top = max(1, min(int(a.get("top_n") or TOP_N_DEFAULT), TOP_N_MAX))
-        progress("Searching trade…")
+        best = req.get("sort") == "best"
+        progress("Searching trade for the best items for your build…" if best else "Searching trade…")
         # Same queue and limiter as the Trade Finder page; Stop in the chat cancels it at once.
         stop = getattr(getattr(self.ctx, "claude", None), "_cancel", None)
         token = CancelToken(stop) if isinstance(stop, threading.Event) else CancelToken()
         res = self.ctx.trade.run_search(req, lambda m, w=None: progress(m), token=token,
-                                        max_results=FIRST_PAGE)
-        rows = res["rows"][:top]
-        pob_note = None
-        if a.get("pob_dps") or self.ctx.trade.settings().get("pob_listing_dps"):
+                                        max_results=BEST_RESULTS if best else FIRST_PAGE)
+        best = res.get("sort") == "best"               # falls back to price when there are no weights
+        rows = res["rows"]
+        pob_note, ranked_by = None, "score" if best else "score (from the cheapest listings)"
+        weapon = any(self._is_weapon_slot(r.get("scored_slot")) for r in rows)
+        if (best and weapon) or a.get("pob_dps") or self.ctx.trade.settings().get("pob_listing_dps"):
             progress("Checking weapon DPS in Path of Building…")
             try:
-                self._pob().annotate_rows(rows, limit=top)
+                self._pob().annotate_rows(rows, limit=len(rows) if best else top)
             except Exception as e:                    # the search results still count
                 pob_note = f"Path of Building DPS check failed: {e}"
+            if best and any((r.get("pob") or {}).get("dps_change_pct") is not None for r in rows):
+                rows = sorted(rows, key=_pob_rank)
+                ranked_by = "Path of Building DPS change (listings that fail a requirement last), then score"
+        rows = rows[:top]
         out = [{"listing_id": r["listing_id"], "name": r["name"] or r["base"], "base": r["base"],
                 "score": r["score"], "verdict": r["verdict"], "summary": r["summary"],
                 "reasons": r["reasons"][:6], "price": f"{r['price_amount']} {r['price_currency']}",
@@ -354,9 +425,17 @@ class ToolRunner:
                 "scored_against": r["scored_slot"], "replaces": r.get("replaces"), "mods": r["mods"][:10],
                 "open_link": r["open_link"], **({"pob": r["pob"]} if r.get("pob") else {})}
                for r in rows]
-        card = {"type": "listings", "title": f"{SLOTS[req['slot']].label}: {len(rows)} best of {res['total']}",
-                "rows": rows, "link": res["link"]}
-        extra: Dict[str, Any] = {"searches_left": MAX_SEARCHES - self.searches}
+        how = "best for your build" if best else "cheapest first"
+        card = {"type": "listings", "title": f"{SLOTS[req['slot']].label}: {len(rows)} best of {res['total']} "
+                                             f"({how})", "rows": rows, "link": res["link"]}
+        extra: Dict[str, Any] = {"searches_left": MAX_SEARCHES - self.searches,
+                                 "sort": "best" if best else "cheapest", "ranked_by": ranked_by,
+                                 "scored": res.get("fetched")}
+        w = res.get("weights")
+        if w:
+            extra["weights"] = _weights_for_claude(w)
+            if w.get("active"):
+                card["weights"] = w.get("text")
         if pob_note:
             extra["pob_note"] = pob_note
         if not res["total"]:
@@ -366,6 +445,10 @@ class ToolRunner:
         return {"total_on_site": res["total"], "shown": len(out), "cached": res["cached"], **extra,
                 "build_loaded": res["build_loaded"], "results": out,
                 "note": "Buying is the user's click: they open the listing and click Travel to Hideout themselves."}, card
+
+    def _is_weapon_slot(self, slot: Optional[str]) -> bool:
+        m = getattr(self.ctx.trade.scorer, "mod", None)
+        return bool(slot and m is not None and hasattr(m, "slot_weapon_set") and m.slot_weapon_set(slot))
 
     def _t_make_trade_link(self, a, progress):
         q = a.get("query") if isinstance(a.get("query"), dict) else a
