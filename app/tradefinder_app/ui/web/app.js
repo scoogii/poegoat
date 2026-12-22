@@ -1054,27 +1054,31 @@ async function renderClaude(){
       <div class="chat">
       <div class="chat-head"><span class="chat-title" id="chat-title">New chat</span><span style="flex:1"></span><span class="dim">Model</span><select id="chat-model" class="w-auto">${(c.models || []).map(m => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>
         <span class="dim chat-key">key ${esc(c.masked || '')}</span></div>
-      <div class="chat-log" id="chat-log" aria-live="polite"></div>
+      <div class="chat-main"><div class="chat-log" id="chat-log" aria-live="polite"></div>
+        <button class="chat-jump" id="chat-jump" type="button" hidden>↓ Jump to latest</button></div>
       <div class="chat-attach" id="chat-attach" hidden></div>
-      <form class="chat-input" id="chat-form" autocomplete="off"><textarea id="chat-text" rows="2" placeholder="Ask about your build, an upgrade, your passive tree, or a price… Paste a screenshot with Ctrl+V. (Enter to send, Shift+Enter for a new line)"></textarea>
+      <form class="chat-input" id="chat-form" autocomplete="off"><textarea id="chat-text" rows="2" placeholder="Ask about your build, an upgrade or a price… Ctrl+V pastes a screenshot."></textarea>
         <button class="btn btn-ghost btn-icon" id="chat-img" type="button" title="Attach a screenshot (or paste with Ctrl+V, or drop an image here)" aria-label="Attach image">🖼</button><input type="file" id="chat-file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
         ${mic}<button class="btn btn-gold" id="chat-send" type="submit">Send</button><button class="btn btn-danger" id="chat-stop" type="button" hidden>Stop</button></form>
       <div class="fine chat-fine" id="chat-fine"></div></div></div>`;
     $('#chat-form').onsubmit = e => { e.preventDefault(); chatSend($('#chat-text').value); };
     $('#chat-text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); chatSend($('#chat-text').value); } };
     $('#chat-stop').onclick = async () => { renderChat(await backend.call('chat_stop')); };
-    $('#chat-new').onclick = async () => { S.chat.version = -1; renderChat(await backend.call('chat_clear')); loadChatList(); $('#chat-text').focus(); };
+    $('#chat-new').onclick = async () => { S.chat.version = -1; S.chat.follow = true; S.chat.shownLen = null; renderChat(await backend.call('chat_clear')); loadChatList(); $('#chat-text').focus(); };
     $('#chat-delall').onclick = async () => { if (!S.chat.list || !S.chat.list.chats.length) { toast('No saved chats', '', 'info', 2500); return; }
       if (!confirm(`Delete all ${S.chat.list.chats.length} saved chats? This can't be undone.`)) return;
       try { const r = await backend.call('chat_delete_all'); S.chat.version = -1; renderChat(await backend.call('chat_poll')); showChatList(r); toast('Chats deleted', `${r.deleted} chat${r.deleted === 1 ? '' : 's'}`, 'ok', 3000); } catch (e) { toast('Could not delete', e.message, 'error'); } };
     $('#chat-model').onchange = async e => { S.state.claude = await backend.call('claude_set_model', {model: e.target.value}); };
     $('#chat-log').addEventListener('click', chatClick);
+    // Follow the answer only while you're at the bottom: scroll up to read and it stays put.
+    $('#chat-log').addEventListener('scroll', () => { const l = $('#chat-log'); S.chat.follow = l.scrollHeight - l.scrollTop - l.clientHeight < 40; chatJumpBtn(); }, {passive: true});
+    $('#chat-jump').onclick = () => { const l = $('#chat-log'); S.chat.follow = true; l.scrollTop = l.scrollHeight; chatJumpBtn(); };
     $('#cl-items').addEventListener('click', chatListClick);
     if ($('#chat-mic')) $('#chat-mic').onclick = voiceTyping;
     wireChatImages();
   }
   loadChatList();
-  S.chat.version = -1; renderChat(await backend.call('chat_poll'));
+  S.chat.version = -1; S.chat.follow = true; renderChat(await backend.call('chat_poll'));
 }
 const VOICE_TIP = 'Windows voice typing (Win+H). First use may ask you to enable it in Windows settings.';
 async function voiceTyping(){
@@ -1097,7 +1101,7 @@ function showChatList(r){
 async function chatListClick(e){
   const o = e.target.closest('[data-open]'), rn = e.target.closest('[data-ren]'), dl = e.target.closest('[data-del]');
   if (o) { if (S.chat.data && S.chat.data.busy) { toast('Claude is still answering', 'Wait, or press Stop.', 'warn', 3000); return; }
-    try { S.chat.version = -1; renderChat(await backend.call('chat_open', {chat_id: Number(o.dataset.open)})); } catch (err) { toast('Could not open', err.message, 'error'); } return; }
+    try { S.chat.version = -1; S.chat.follow = true; S.chat.shownLen = null; renderChat(await backend.call('chat_open', {chat_id: Number(o.dataset.open)})); } catch (err) { toast('Could not open', err.message, 'error'); } return; }
   if (dl) { const c = S.chat.list.chats.find(x => x.id === Number(dl.dataset.del)); if (!confirm(`Delete "${c ? c.title : 'this chat'}"?`)) return;
     try { showChatList(await backend.call('chat_delete', {chat_id: Number(dl.dataset.del)})); S.chat.version = -1; renderChat(await backend.call('chat_poll')); } catch (err) { toast('Could not delete', err.message, 'error'); } return; }
   if (rn) { const item = rn.closest('.cl-item'), id = Number(rn.dataset.ren), c = S.chat.list.chats.find(x => x.id === id);
@@ -1169,6 +1173,9 @@ function showChatImages(){
   el.hidden = !S.chatImgs.length;
   el.innerHTML = S.chatImgs.map((im, i) => `<div class="att"><img src="data:${im.media_type};base64,${im.data}" alt="Screenshot ${i + 1}"><button type="button" class="x" data-rmimg="${i}" aria-label="Remove image" title="Remove">✕</button></div>`).join('');
 }
+function chatJumpBtn(){ const b = $('#chat-jump'), l = $('#chat-log'); if (!b || !l) return;
+  b.hidden = S.chat.follow !== false || l.scrollHeight - l.scrollTop - l.clientHeight < 40;
+  b.textContent = S.chat.data && S.chat.data.busy ? '↓ Claude is answering · jump to latest' : '↓ Jump to latest'; }
 function chatPollSoon(){ clearTimeout(S.chat.timer); S.chat.timer = setTimeout(async () => { if (S.page !== 'claude') return; try { renderChat(await backend.call('chat_poll')); } catch (_) { chatPollSoon(); } }, 160); }
 function renderChat(d){
   const wasBusy = S.chat.data && S.chat.data.busy;
@@ -1182,13 +1189,17 @@ function renderChat(d){
   if ((wasBusy && !d.busy) || (S.chat.list && S.chat.list.current !== d.chat_id)) loadChatList();
   if (d.version !== S.chat.version) {
     S.chat.version = d.version;
-    const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+    const top = log.scrollTop, opened = S.chat.shownLen == null || (S.chat.shownId !== d.chat_id && S.chat.shownId != null) || S.chat.shownLen > d.messages.length;
+    const asked = S.chat.shownLen != null && d.messages.length > S.chat.shownLen && d.messages[d.messages.length - 2]?.role === 'user';
+    if (opened || asked) S.chat.follow = true;           // a new question or another chat: go to the bottom
+    S.chat.shownId = d.chat_id; S.chat.shownLen = d.messages.length;
     log.innerHTML = d.messages.length ? d.messages.map((m, i) => chatMsg(m, d.busy && i === d.messages.length - 1, d.status)).join('')
       : `<div class="chat-empty"><h3>Ask about your build</h3><p class="muted">Claude knows your PoB build, blockers and slot needs. Try one of these:</p>
          <div class="chat-suggest">${SUGGESTED.map(q => `<button class="btn btn-sm btn-ghost" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div></div>`;
     if (S.chatBig != null) { const im = $$('.chat-img', log)[S.chatBig]; if (im) im.classList.add('big'); else S.chatBig = null; }   // keep an enlarged screenshot open while the answer streams
-    if (stick || d.busy) log.scrollTop = log.scrollHeight;
+    log.scrollTop = S.chat.follow !== false ? log.scrollHeight : top;
   }
+  chatJumpBtn();
   if (d.busy) chatPollSoon();
 }
 function chatMsg(m, live, status){
