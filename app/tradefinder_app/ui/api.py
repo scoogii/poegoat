@@ -78,7 +78,8 @@ class Api:
                 "build": (b or {}).get("summary"), "has_build": b is not None, "scorer": c.scorer.status(),
                 "signin": c.shell.signin_status() if c.shell else {"open": False},
                 "prices": c.prices.status(), "now": time.time(), "class_names": CLASS_NAMES,
-                "rates": c.trade.rates.get(), "claude": self._claude_status()}
+                "rates": c.trade.rates.get(), "claude": self._claude_status(),
+                "platform": sys.platform, "voice_typing": os.name == "nt" or c.demo}
 
     def _m_save_settings(self, values: Dict[str, Any]) -> Dict[str, Any]:
         c = self._ctx
@@ -301,6 +302,30 @@ class Api:
 
     def _m_chat_clear(self) -> Dict[str, Any]:
         return self._ctx.claude.clear()
+
+    # saved chats (v0.4.6)
+    def _m_chat_list(self) -> Dict[str, Any]:
+        return self._ctx.claude.list_chats()
+
+    def _m_chat_open(self, chat_id: int) -> Dict[str, Any]:
+        return self._ctx.claude.open_chat(chat_id)
+
+    def _m_chat_rename(self, chat_id: int, title: str) -> Dict[str, Any]:
+        return self._ctx.claude.rename_chat(chat_id, title)
+
+    def _m_chat_delete(self, chat_id: int) -> Dict[str, Any]:
+        return self._ctx.claude.delete_chat(chat_id)
+
+    def _m_chat_delete_all(self) -> Dict[str, Any]:
+        return self._ctx.claude.delete_all_chats()
+
+    def _m_voice_typing(self) -> Dict[str, Any]:
+        """🎤: Windows voice typing (Win+H) into the focused chat box; only on Windows and only while PoeGoat
+        is the foreground window."""
+        from .voice import start_voice_typing
+        if self._ctx.demo:
+            return {"ok": True, "demo": True, "message": "Demo mode: would start Windows voice typing (Win+H)"}
+        return start_voice_typing()
 
     # ------------------------------------------------------------------ diagnostics
     def _m_diagnostics(self) -> str:
