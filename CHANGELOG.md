@@ -9,6 +9,7 @@ before it can be published (see RELEASING.md).
 - Ask Claude can now search for a specific unique, like **Redemption**, and compare rolls (for example "Redemption with 355%+ increased Physical Damage under 60 ex"). It used to say its search couldn't filter uniques.
 - Ask Claude's searches can set a maximum as well as a minimum for a stat, and search by exact base type (such as Trarthan Cannon).
 - New weapon stats for searches: % increased Physical Damage and Adds Physical Damage on the weapon itself, which matter for Oil Grenade (it turns physical damage into fire).
+- Tables in Ask Claude's answers now show as proper tables instead of lines of `| … |` text.
 
 ## v0.4.4
 

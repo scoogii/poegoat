@@ -523,3 +523,5 @@ details.override[open] summary{color:var(--text)}
 .label .ex{text-transform:none;letter-spacing:0;font-weight:400;color:var(--dim)}
 .chat-empty .chat-suggest{justify-content:center;margin-top:10px}
 
+
+.md-table{overflow-x:auto;margin:6px 0 10px}.md-table table{border-collapse:collapse;font-size:13px;width:100%}.md-table th,.md-table td{border:1px solid rgba(255,255,255,.08);padding:5px 8px;text-align:left;vertical-align:top}.md-table th{color:var(--gold,#d4b56a);font-weight:600;background:rgba(255,255,255,.03)}

@@ -780,13 +780,29 @@ function mdInline(t){
     ? `<a href="#" data-trade-url="${url}">${txt}</a>` : `${txt} <span class="dim">(${url})</span>`);
   return h;
 }
+const isTableRow = l => /^\s*\|.*\|\s*$/.test(l);
+const isTableSep = l => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
+const tableCells = l => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+function mdTable(rows){
+  const [head, , ...body] = rows;
+  const th = tableCells(head).map(c => `<th>${mdInline(c)}</th>`).join('');
+  const tb = body.map(r => `<tr>${tableCells(r).map(c => `<td>${mdInline(c)}</td>`).join('')}</tr>`).join('');
+  return `<div class="md-table"><table><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`;
+}
 function mdBlocks(text){
   const out = []; let list = null;
   const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
-  for (const raw of text.split('\n')) {
-    const line = raw.trimEnd();
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trimEnd();
     let m;
     if (!line.trim()) { close(); continue; }
+    // GitHub-style table: header row, separator row (|---|---|), then body rows
+    if (isTableRow(line) && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      close(); const rows = [line, lines[i + 1]]; i += 2;
+      while (i < lines.length && isTableRow(lines[i])) rows.push(lines[i++].trimEnd());
+      i--; out.push(mdTable(rows)); continue;
+    }
     if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { close(); out.push(`<h${Math.min(6, m[1].length + 2)}>${mdInline(m[2])}</h${Math.min(6, m[1].length + 2)}>`); continue; }
     if ((m = line.match(/^\s*[-*•]\s+(.*)$/))) { if (list !== 'ul') { close(); out.push('<ul>'); list = 'ul'; } out.push(`<li>${mdInline(m[1])}</li>`); continue; }
     if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) { if (list !== 'ol') { close(); out.push('<ol>'); list = 'ol'; } out.push(`<li>${mdInline(m[1])}</li>`); continue; }
