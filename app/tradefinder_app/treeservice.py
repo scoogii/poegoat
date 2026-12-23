@@ -6,6 +6,7 @@ passives.Tree. Used by Ask Claude's tools (assistant/tools.py) and the UI (ui/ap
 """
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
 import re
@@ -58,6 +59,10 @@ def fmt_change(row: Dict[str, Any]) -> str:
     elif row.get("change"):
         s += f" ({row['change']:+g})"
     return s
+
+
+ATTRS = ("str", "dex", "int")
+ATTR_STEP = 5                 # one attribute passive: +5
 
 
 class TreeService:
@@ -313,15 +318,22 @@ class TreeService:
         for k, val in (attr or {}).items():
             idx = {"str": 1, "strength": 1, "dex": 2, "dexterity": 2, "int": 3, "intelligence": 3}.get(str(val).lower(), val)
             try:
-                attr_idx[int(k)] = int(idx)
+                nid, idx = int(k), int(idx)
             except (TypeError, ValueError):
-                pass
+                continue
+            if idx in (1, 2, 3) and t.kind(nid) == "T" and (nid in added or (nid in spec.alloc and nid not in rem)):
+                attr_idx[nid] = idx
+            else:
+                notes.append(f"{k} isn't an attribute passive in this tree, so its pick was ignored")
+        switched = [n for n in attr_idx if n not in added]
         out: Dict[str, Any] = {
             "ok": v["ok"], "add": [t.info(n, spec) for n in targets],
             "path_added": [t.info(n, spec) for n in path_nodes], "remove": [t.info(n, spec) for n in rem],
             "points": {"before": v["points_before"], "after": v["points_after"],
                        "added": t.path_cost(added), "refunded": v["refunded_points"]},
             "refund_cost": v["refund_cost"], "errors": v["errors"]}
+        if switched:
+            out["switched"] = [{"id": n, "from": spec.attr.get(n), "to": ATTRS[attr_idx[n] - 1]} for n in switched]
         if v["orphans"]:
             out["orphans"] = v["orphans"]
             out["orphans_hint"] = "call again with remove_orphans=true to refund them too, or keep the node they hang on"
@@ -337,6 +349,112 @@ class TreeService:
         except (PobEngineError, ValueError) as e:
             out["pob"] = {"available": False, "note": f"Path of Building couldn't calculate this ({e}); "
                                                       "don't quote DPS or EHP numbers"}
+        return out
+
+    # ------------------------------------------------------------------ fix_attributes
+    def fix_attributes(self, needs: Optional[Dict[str, Any]] = None, xml: Optional[str] = None) -> Dict[str, Any]:
+        """Meet the Str/Dex/Int requirements with the passive tree alone: first switch attribute passives that
+        give a stat with points to spare, then add the cheapest nearby ones. Checked in Path of Building.
+        `needs` raises a requirement, e.g. {"dex": 90} for a gem that isn't in the build yet."""
+        xml = xml or self.my_xml()
+        t, spec = self.tree, self._spec(xml)
+        ps = {k: float(v) for k, v in re.findall(r'<PlayerStat stat="((?:Req)?(?:Str|Dex|Int))" value="([-\d.]+)"', xml)}
+        have = {a: ps.get(a.title(), 0.0) for a in ATTRS}
+        skills = self.damage_skills(xml)
+        low_set = None
+        try:                                   # gear on one weapon set can add attributes: the lower set decides
+            e = self._engine()
+            with self.pob._lock:
+                sets = {w: e.calc(xml, weapon_set=w)["output"] for w in (1, 2)}
+            have = {a: min(float(o.get(a.title(), have[a])) for o in sets.values()) for a in ATTRS}
+            low_set = min(sets, key=lambda w: sum(float(sets[w].get(a.title(), 0)) for a in ATTRS))
+            ps.update({k: max(float(o.get(k, 0)) for o in sets.values()) for k in ("ReqStr", "ReqDex", "ReqInt")})
+        except (PobEngineError, ValueError, KeyError):
+            pass
+        skills = sorted(skills, key=lambda x: x[1] != low_set)       # defences are read with the first skill's set
+        if low_set and skills[0][1] != low_set:
+            skills = [(skills[0][0], low_set)] + skills
+        need = {a: ps.get("Req" + a.title(), 0.0) for a in ATTRS}
+        for k, v in (needs or {}).items():
+            a = str(k).lower()[:3]
+            if a in need and isinstance(v, (int, float)):
+                need[a] = max(need[a], float(v))
+        in_set = set().union(*spec.weapon_sets.values()) if spec.weapon_sets else set()
+        picks = {a: sorted(n for n, x in spec.attr.items() if x == a and n in spec.alloc) for a in ATTRS}
+        pts = t.points(spec)
+        out: Dict[str, Any] = {
+            "attributes": {a: {"have": round(have[a]), "required": round(need[a]), "short": max(0, round(need[a] - have[a])),
+                               "spare": max(0, round(have[a] - need[a])), "attribute_passives": len(picks[a])}
+                           for a in ATTRS},
+            "unspent_points": pts["unspent"]}
+        now = dict(have)
+        short = lambda: [a for a in ATTRS if now[a] < need[a]]
+        if not short():
+            out["ok"] = True
+            out["text"] = "Every attribute requirement is already met."
+            return out
+        switch: Dict[int, str] = {}
+        for a in sorted(short(), key=lambda x: need[x] - now[x]):              # the smallest gap first
+            while now[a] < need[a]:
+                donors = [d for d in ATTRS if d != a and now[d] - ATTR_STEP >= need[d]
+                          and any(n not in switch and n not in in_set for n in picks[d])]
+                if not donors:
+                    break
+                d = max(donors, key=lambda x: now[x] - need[x])
+                switch[next(n for n in picks[d] if n not in switch and n not in in_set)] = a
+                now[d] -= ATTR_STEP
+                now[a] += ATTR_STEP
+        added: List[int] = []
+        new: Dict[int, str] = {}
+        cand = [n for n in t.nodes if t.kind(n) == "T" and n not in spec.alloc and not t.asc(n)]
+        while short() and len(added) < 20:
+            alloc = set(spec.alloc) | set(added)
+            best = None
+            for n in cand:
+                if n in alloc:
+                    continue
+                p = t.path_to(spec, n, alloc=alloc)
+                if p:
+                    gain = sum(1 for x in p if t.kind(x) == "T")
+                    score = (t.path_cost(p) / gain, t.path_cost(p), n)
+                    if best is None or score < best[0]:
+                        best = (score, p)
+            if best is None:
+                break
+            for x in best[1]:
+                added.append(x)
+                if t.kind(x) == "T":
+                    a = max(ATTRS, key=lambda k: need[k] - now[k])
+                    new[x] = a
+                    now[a] += ATTR_STEP
+        cost = t.path_cost(added)
+        out["plan"] = {
+            "switch": [{"id": n, "from": spec.attr[n], "to": a} for n, a in switch.items()],
+            "add": [dict(t.info(n), **({"attribute": new[n]} if n in new else {})) for n in added],
+            "points_needed": cost, "points_to_refund": max(0, cost - max(0, pts["unspent"]))}
+        steps = []
+        for (x, y), n in Counter((spec.attr[n], a) for n, a in switch.items()).items():
+            steps.append(f"switch {n} attribute passive{'s' if n > 1 else ''} from {x.title()} to {y.title()}")
+        if added:
+            others = [t.name(n) for n in added if n not in new]
+            got = ", ".join(f"{n} {a.title()}" for a, n in Counter(new.values()).items())
+            steps.append(f"add attribute passives next to your tree ({got}) for {cost} point{'s' if cost != 1 else ''}"
+                         + (f", passing {', '.join(others)}" if others else ""))
+        out["text"] = "; ".join(steps) or "The passive tree alone can't close the gap."
+        if out["plan"]["points_to_refund"]:
+            out["refund_note"] = (f"{out['plan']['points_to_refund']} point(s) must be refunded elsewhere first; "
+                                  "suggest_respec lists the least valuable passives")
+        idx = {n: ATTRS.index(a) + 1 for n, a in {**switch, **new}.items()}
+        out["ok"] = not short()
+        try:
+            m = self.measure(xml, added, [], skills, idx)
+            d = m["raw"]["defence"]
+            after = {a: (d.get(a.title()) or {}).get("after", now[a]) for a in ATTRS}
+            out["after"] = {a: f"{after[a]:.0f} / {need[a]:.0f} needed" for a in ATTRS}
+            out["ok"] = all(after[a] >= need[a] for a in ATTRS)
+            out["pob"] = self.format_pob(m)
+        except (PobEngineError, ValueError) as e:
+            out["pob"] = {"available": False, "note": f"Path of Building couldn't check this ({e}); +5 per passive assumed"}
         return out
 
     def _summary_line(self, m: Dict[str, Any], added: int, refunded: int) -> str:

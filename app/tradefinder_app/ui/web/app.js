@@ -1001,7 +1001,7 @@ const SUGGESTED = ['What should I upgrade next?', 'Find a belt that fixes my cha
 const TOOL_LABEL = {search_trade: 'Searched trade', simulate_plan: 'Simulated plan', price_check: 'Checked poe.ninja', get_build_summary: 'Read your build',
   get_slot_needs: 'Read slot needs', make_trade_link: 'Built a trade link', get_character_detail: 'Read your character',
   pob_compare_item: 'Checked Path of Building', get_tree: 'Read your passive tree', diff_builds: 'Compared builds',
-  simulate_respec: 'Simulated a respec in Path of Building', find_path: 'Found a path on the tree', suggest_respec: 'Measured respec options', WebSearch: 'Searched the web', WebFetch: 'Read a web page'};
+  simulate_respec: 'Simulated a respec in Path of Building', find_path: 'Found a path on the tree', fix_attributes: 'Worked out your attributes', suggest_respec: 'Measured respec options', WebSearch: 'Searched the web', WebFetch: 'Read a web page'};
 // any tool without a label: "some_new_tool" -> "Some new tool"
 function toolLabel(name){ const n = String(name || ''); return TOOL_LABEL[n] || (n.replace(/_+/g, ' ').trim().replace(/^./, c => c.toUpperCase()) || 'Tool'); }
 S.chat = {version: -1, data: null, timer: null};

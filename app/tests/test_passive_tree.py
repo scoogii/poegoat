@@ -377,6 +377,67 @@ def _real_engine():
     return e if e.available else None
 
 
+QUEST_IDS = (14354, 46213, 55625)            # +30, +30, +40 Spirit
+
+
+def with_quest_rewards(xml):
+    """The same build as PoB 0.27+ exports it: campaign rewards are allocated passives."""
+    return re.sub(r'(<Spec [^>]*nodes=")', lambda m: m.group(1) + ",".join(map(str, QUEST_IDS)) + ",", xml, count=1)
+
+
+class QuestRewardNodes(unittest.TestCase):
+    """v0.6.2: they hang on nothing, and used to make every respec "illegal" and Spirit 100 too high."""
+
+    def test_tree_stays_legal_and_free(self):
+        a, b = parse_spec(MINE), parse_spec(with_quest_rewards(MINE))
+        self.assertEqual(len(b.alloc), len(a.alloc) + 3)
+        self.assertEqual(TREE.orphans(b), set())
+        self.assertTrue(TREE.validate(b)["ok"])
+        self.assertEqual(TREE.points(b)["used"], TREE.points(a)["used"])
+        self.assertEqual((TREE.quest_spirit(a), TREE.quest_spirit(b)), (0, 100))
+
+    def test_spirit_is_not_counted_twice(self):
+        ctx = tree_ctx()
+        spirit = lambda: next(s for s in ctx.trade.character_overview()["stats"] if s["key"] == "Spirit")["bonus"]
+        self.assertEqual(spirit(), 100)
+        ctx.trade.save_pob(with_quest_rewards(MINE))
+        self.assertEqual(spirit(), 0)
+        ctx.close()
+
+
+@unittest.skipUnless(_real_engine(), "no LuaJIT + Path of Building here (set POEGOAT_POB_DIR / POEGOAT_LUAJIT)")
+class RealAttributes(unittest.TestCase):
+    """v0.6.2: attribute picks reach Path of Building, and fix_attributes closes real gaps."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ctx = tree_ctx()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.ctx.close()
+
+    def test_switch_and_restore(self):
+        e = self.ctx.tree._engine()
+        spec = parse_spec(MINE)
+        base = e.calc(MINE)["output"]
+        nid = next(n for n, a in sorted(spec.attr.items()) if a == "int" and n in spec.alloc and not spec.set_of(n))
+        r = self.ctx.tree.simulate(attr={nid: "dex"})
+        self.assertTrue(r["ok"], r["errors"])
+        self.assertEqual(r["switched"], [{"id": nid, "from": "int", "to": "dex"}])
+        d = r["pob"]["defence_and_attributes"]
+        self.assertTrue(d["Dex"].startswith(f"{base['Dex']:.0f} → {base['Dex'] + 5:.0f}"), d)
+        self.assertEqual(e.calc(MINE)["output"]["Dex"], base["Dex"])
+
+    def test_fix_attributes(self):
+        r = self.ctx.tree.fix_attributes()
+        self.assertTrue(any(a["short"] for a in r["attributes"].values()), r["attributes"])
+        self.assertTrue(r["ok"], r)
+        r = self.ctx.tree.fix_attributes({"dex": 100})
+        self.assertTrue(r["ok"], r)
+        self.assertIn("/ 100 needed", r["after"]["dex"])
+
+
 @unittest.skipUnless(_real_engine(), "no LuaJIT + Path of Building here (set POEGOAT_POB_DIR / POEGOAT_LUAJIT)")
 class RealRespec(unittest.TestCase):
     @classmethod

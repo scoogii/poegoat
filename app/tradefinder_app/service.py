@@ -365,9 +365,20 @@ class TradeFinderService:
             if prof is not None and s.get("last_sync_source") == "account" and s.get("account_items"):
                 prof = self.scorer.overlay_items(prof, s["account_items"])
             if prof is not None:
-                prof = self.scorer.with_spirit_bonus(prof, s.get("quest_spirit") or 0)
+                prof = self.scorer.with_spirit_bonus(prof, self.quest_spirit_to_add())
             self._profile = prof
         return self._profile
+
+    def quest_spirit_to_add(self) -> float:
+        """The quest Spirit setting, minus what the PoB export already counts (PoB 0.27+ exports quest rewards
+        as passives; adding the setting on top showed 100 Spirit too many)."""
+        want = float(self.settings().get("quest_spirit") or 0)
+        b = self.storage.active_build()
+        try:
+            from .passives import Tree, parse_spec
+            return max(0.0, want - Tree.from_scorer(self.scorer.mod).quest_spirit(parse_spec(pob.decode(b["code"]))))
+        except Exception:                      # no tree in the export, or no tree data: the setting as it is
+            return want
 
     def _record_snapshot(self, source: str, character: Optional[str]) -> None:
         prof = self.profile()
@@ -391,7 +402,7 @@ class TradeFinderService:
                    # PoB has no character name: show one only if the user (or account sync) gave a real one
                    "character_name": name if name and not charsync.looks_like_class_name(name) else None,
                    "character_name_warning": charsync.class_name_warning(name),
-                   "quest_spirit": s.get("quest_spirit") or 0,
+                   "quest_spirit": self.quest_spirit_to_add() if b else 0,
                    "stats_note": ("Gear synced from your account; DPS, EHP, resists and attributes are from your "
                                   "last PoB import." if s.get("last_sync_source") == "account" else
                                   ("All numbers come from the PoB code you last pasted into PoeGoat, not from the build file "

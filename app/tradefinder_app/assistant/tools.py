@@ -69,7 +69,7 @@ TOOL_DEFS: List[Dict[str, Any]] = [
                                                     "skills of that weapon set, or PoB's main skill"}},
          "required": ["slot"]}},
     {"name": "search_trade",
-     "description": "Runs a REAL search on the official PoE2 trade site through the user's signed-in PoeGoat window "
+     "description": "Only when the user wants to buy or replace an item. Runs a REAL search on the official PoE2 trade site through the user's signed-in PoeGoat window "
                     "(rate-limited, the same as clicking Search in Trade Finder), scores every listing 0-10 against "
                     "the build and returns the best N with score, verdict, reasons, price (and price in exalted), "
                     "listing_id and an open_link the USER can click. It never buys anything. "
@@ -198,7 +198,17 @@ TREE_TOOL_DEFS: List[Dict[str, Any]] = [
                     "description": "allocated nodes to refund (names or ids)"},
          "remove_orphans": {"type": "boolean", "description": "also refund nodes the removals disconnect"},
          "attributes": {"type": "object", "additionalProperties": {"type": "string", "enum": ["str", "dex", "int"]},
-                        "description": "for added attribute nodes: node id -> str/dex/int (default str)"}}}},
+                        "description": "attribute passives (+5): node id -> str/dex/int. Added ones default to str; an "
+                                       "allocated one is switched to the new pick, with add/remove left empty if "
+                                       "that's the only change"}}}},
+    {"name": "fix_attributes",
+     "description": "Use when Str, Dex or Int is too low for a skill, gem or item. Shows each attribute against what "
+                    "the build requires, and the cheapest fix with the passive tree alone: switching attribute "
+                    "passives (+5 each, any attribute) from one with points to spare, then adding nearby ones. "
+                    "Checked in Path of Building. No trade search needed.",
+     "input_schema": {"type": "object", "properties": {
+         "needs": {"type": "object", "additionalProperties": {"type": "number"},
+                   "description": "only for something not in the synced build yet: the total it needs, e.g. {\"dex\": 90}"}}}},
     {"name": "find_path",
      "description": "The cheapest path of unallocated passives from the player's tree to a notable/keystone/node: "
                     "the nodes in order and the point cost, e.g. 'Heavy Armour: path 3 points'. Use before proposing "
@@ -350,7 +360,7 @@ class ToolRunner:
                 "character_name": ov.get("character_name"), "stats": stats,
                 "blockers": [b["text"] for b in ov.get("blockers", [])],
                 "reference_builds": sum(1 for r in ov.get("refs", []) if r.get("used")),
-                "quest_spirit_added": s.get("quest_spirit") or 0, "league": s.get("league"),
+                "quest_spirit_added": ov.get("quest_spirit") or 0, "league": s.get("league"),
                 "currency": {"ex_per_divine": rates["divine"], "ex_per_chaos": rates["chaos"], "source": rates["source"]},
                 "stats_note": ov.get("stats_note"), "weapon_sets": self._weapon_sets(),
                 "pob_engine": self._pob().status().get("available")}, None
@@ -567,18 +577,23 @@ class ToolRunner:
 
     def _t_simulate_respec(self, a, progress):
         add, rem = a.get("add") or [], a.get("remove") or []
-        if not add and not rem:
-            return {"error": "give add and/or remove"}, None
+        if not add and not rem and not a.get("attributes"):
+            return {"error": "give add, remove and/or attributes"}, None
         progress("Simulating the respec in Path of Building…")
         r = self._treesvc().simulate(add, rem, a.get("attributes"), bool(a.get("remove_orphans")))
         card = None
         if r.get("ok") and isinstance(r.get("pob"), dict) and r["pob"].get("damage") is not None:
-            card = {"type": "respec", "title": "Respec: " + " + ".join(x["name"] for x in r["add"])
+            card = {"type": "respec", "title": "Respec: " + (" + ".join(x["name"] for x in r["add"]) or
+                                                           ("switch attribute passives" if r.get("switched") else ""))
                     + (" / drop " + ", ".join(x["name"] for x in r["remove"][:4]) if r["remove"] else ""),
                     "points_added": r["points"]["added"], "points_refunded": r["points"]["refunded"],
                     "pob": r["pob"], "add": [x["name"] for x in r["add"] + r["path_added"]],
                     "remove": [x["name"] for x in r["remove"]]}
         return r, card
+
+    def _t_fix_attributes(self, a, progress):
+        progress("Working out the attributes on your tree…")
+        return self._treesvc().fix_attributes(a.get("needs")), None
 
     def _t_find_path(self, a, progress):
         progress("Finding the path on the tree…")
