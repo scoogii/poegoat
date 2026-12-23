@@ -3,6 +3,12 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.6.1
+
+**Fixed**
+- **Claude plan setup notices by itself.** After you install or sign in to Claude Code, PoeGoat picks it up within a few seconds and opens the chat. Before, it kept showing the old step until you clicked Check again.
+- If you click Check again and it still isn't ready, PoeGoat now says why.
+
 ## v0.6.0
 
 **New**

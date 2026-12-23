@@ -90,6 +90,7 @@ class ClaudeCode:
         self._lock = threading.Lock()
         self._status: Optional[Dict[str, Any]] = None
         self._status_at = 0.0
+        self._logged = ""
 
     # ------------------------------------------------------------------ status
     def _capture(self, args: List[str], timeout: float = 30) -> subprocess.CompletedProcess:
@@ -124,6 +125,10 @@ class ClaudeCode:
                     st["problem"] = f"Claude Code {st['version']} is too old for PoeGoat. Run: claude update"
             except (OSError, ValueError, subprocess.SubprocessError) as e:
                 st["problem"] = f"Claude Code didn't answer ({e.__class__.__name__}). Try Check again."
+        line = f"installed={st['installed']} version={st['version']} logged_in={st['logged_in']} problem={st['problem']}"
+        if line != self._logged:
+            self._logged = line
+            applog.log.info("Claude Code status: %s", line)
         st["ready"] = bool(st["installed"] and st["logged_in"] and not st["outdated"])
         self._status, self._status_at = st, time.monotonic()
         return dict(st)
