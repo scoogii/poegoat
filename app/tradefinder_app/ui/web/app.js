@@ -1207,7 +1207,9 @@ function chatMsg(m, live, status){
     const imgs = m.parts.filter(p => p.type === 'image' && /^image\/(png|jpeg|webp|gif)$/.test(p.media_type || ''))
       .map(p => `<img class="chat-img" src="data:${p.media_type};base64,${esc(p.data)}" alt="Screenshot" title="Click to enlarge">`).join('');
     const txt = m.parts.filter(p => (p.type || 'text') === 'text').map(p => p.text).join('\n');
-    return `<div class="msg user"><div class="bubble">${imgs ? `<div class="chat-imgs">${imgs}</div>` : ''}${esc(txt)}</div></div>`;
+    // A pasted PoB code is shown as a chip, not 15,000 characters of base64.
+    const body = esc(txt).replace(/e[AFJN][A-Za-z0-9_\-+\/]{300,}={0,2}/g, c => `<span class="code-chip" title="Path of Building code (${c.length.toLocaleString()} characters). Claude reads it with its tools.">📋 PoB code · ${Math.round(c.length / 1000)}k chars</span>`);
+    return `<div class="msg user"><div class="bubble">${imgs ? `<div class="chat-imgs">${imgs}</div>` : ''}${body}</div></div>`;
   }
   const parts = m.parts.map(p => p.type === 'text' ? `<div class="md">${md(p.text)}</div>` : p.type === 'tool' ? toolPart(p)
     : p.type === 'error' ? `<div class="chat-error">${esc(p.text)}</div>` : `<div class="chat-note">${esc(p.text)}</div>`).join('');

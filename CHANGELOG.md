@@ -3,6 +3,14 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.4.11
+
+**Fixed**
+- **Ask Claude stuck on "Answer cut off" after you paste a PoB code.** A pasted code (about 15,000 characters) was sent to Claude as text. Claude then tried to copy the whole code into a tool call, ran out of room part-way through, and every answer after that came back empty. Pasted codes now stay in PoeGoat as a short id (like `paste:e7c00d95`) with a one-line summary, and Claude reads the build through its tools. Chats already stuck this way work again as soon as you send the next message.
+- If an answer ever runs out of room before writing anything, PoeGoat now asks for a written answer straight away instead of showing an empty "cut off" message.
+- Answers have twice the room (16,000 tokens) before they're cut off.
+- A pasted PoB code shows in the chat as a small "📋 PoB code" chip instead of a wall of text.
+
 ## v0.4.10
 
 **Fixed**

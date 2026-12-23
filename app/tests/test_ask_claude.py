@@ -505,6 +505,73 @@ class PastedImages(unittest.TestCase):
         ctx.close()
 
 
+def _demo_code():
+    import base64 as b64, zlib
+    xml = ('<PathOfBuilding2><Build level="95" className="Mercenary" ascendClassName="Gemling Legionnaire"/>'
+           '<Skills><Skill enabled="true"><Gem nameSpec="Oil Grenade"/></Skill></Skills>' + "<x/>" * 400 +
+           ''.join(f'<n i="{i}" v="{i*7919 % 104729}"/>' for i in range(400)) + '</PathOfBuilding2>')
+    return b64.urlsafe_b64encode(zlib.compress(xml.encode(), 9)).decode().rstrip("=")
+
+
+class PastedPobCodes(unittest.TestCase):
+    """v0.4.11: a pasted PoB code never goes to Claude as text (it used to make every answer come back empty)."""
+
+    def test_code_is_shelved_and_resolvable(self):
+        code = _demo_code()
+        self.assertGreater(len(code), 300)
+        ctx, fake = demo(lambda body, n: turn("ok"))
+        st = Api(ctx).call("chat_send", {"text": code + " this is their live character"})
+        self.assertTrue(st["ok"], st)
+        sent = json.dumps(fake.requests[0]["body"]["messages"])
+        self.assertNotIn(code, sent)
+        self.assertIn("paste:", sent); self.assertIn("Gemling Legionnaire L95", sent)
+        self.assertIn(code, st["data"]["messages"][0]["parts"][0]["text"])     # the user still sees what they pasted
+        sess = ctx.claude
+        pid = next(iter(sess.pastes))
+        xml, label = sess.tools._treesvc().load_build(pid)
+        self.assertIn("Oil Grenade", xml); self.assertEqual(label, "Pasted build")
+        # reopening the saved chat restores the paste for the tools, and history stays shelved
+        cid = Api(ctx).call("chat_list")["data"]["chats"][0]["id"]
+        Api(ctx).call("chat_clear")
+        self.assertEqual(sess.pastes, {})
+        Api(ctx).call("chat_open", {"chat_id": cid})
+        self.assertIn(pid, sess.pastes)
+        Api(ctx).call("chat_send", {"text": "continue"})
+        self.assertNotIn(code, json.dumps(fake.requests[-1]["body"]["messages"]))
+        ctx.close()
+
+    def test_old_history_and_tool_inputs_are_cleaned(self):
+        from tradefinder_app.assistant.chat import shelve_history
+        code, pastes = _demo_code(), {}
+        hist = [{"role": "user", "content": code},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "diff_builds",
+                                                   "input": {"reference": code}}]}]
+        out = shelve_history(hist, pastes)
+        self.assertNotIn(code, json.dumps(out))
+        self.assertEqual(out[1]["content"][0]["input"]["reference"], next(iter(pastes)))
+        self.assertEqual(hist[0]["content"], code)            # the original is untouched
+
+    def test_empty_cut_off_answer_gets_a_written_answer(self):
+        # first reply: ran out of tokens part-way through a tool call (no text) -> PoeGoat asks again with tools off
+        calls = []
+
+        def handler(body, n):
+            calls.append(n)
+            if len(calls) == 1:
+                return turn("", thinking="comparing…", tools=[{"id": "t1", "name": "diff_builds", "input": {}}],
+                            stop="max_tokens")
+            return turn("Here's the answer.")
+        ctx, fake = demo(handler)
+        st = Api(ctx).call("chat_send", {"text": "compare"})
+        texts = " ".join(p.get("text", "") for p in st["data"]["messages"][-1]["parts"])
+        self.assertIn("Here's the answer.", texts)
+        self.assertNotIn("cut off", texts)
+        self.assertEqual(len(fake.requests), 2)
+        self.assertEqual(fake.requests[-1]["body"].get("tool_choice"), {"type": "none"})
+        self.assertNotIn("thinking", json.dumps(fake.requests[-1]["body"]["messages"]))
+        ctx.close()
+
+
 class OldThinkingStripped(unittest.TestCase):
     """Past turns are sent without thinking blocks (signature bound to a different conversation, v0.4.4)."""
 
