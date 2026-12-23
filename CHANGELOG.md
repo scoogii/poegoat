@@ -3,6 +3,17 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.6.0
+
+**New**
+- **Ask Claude on your own Claude plan.** PoeGoat's chat can now use the paid Claude plan you already have instead of an API key. It does this through Claude Code, Anthropic's own program: install it, sign in to it once, and choose **Settings → Ask Claude → My Claude plan**. PoeGoat walks you through it and never sees your Claude login. Usage counts towards your plan's limits.
+- On your plan, Claude can also **search the web and read pages** (patch notes, guides, mechanics), and long chats are summarised automatically instead of running out of room.
+- PoeGoat's own tools all work as before: your character, Path of Building, trade search, price checks and the passive tree. Claude Code gets only those and web access: no files, no commands.
+- The API key still works, and you can switch between the two in the middle of a chat.
+
+**Removed**
+- The Claude desktop app connector from v0.5.0. If you had added it, PoeGoat takes its entry out of the Claude app's settings by itself.
+
 ## v0.5.0
 
 **New**

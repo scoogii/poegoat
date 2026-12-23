@@ -28,6 +28,7 @@ from ..trade.transport import TransportError
 from ..passives import TreeError
 from ..pob_engine import PobEngineError
 from ..updater import UpdateError
+from ..assistant.claude_code import INSTALL_CMD, MODELS as ACCOUNT_MODELS
 from ..assistant.claude_api import DEFAULT_MODEL, MODEL_IDS, MODELS, ClaudeApiError
 from ..assistant.keystore import KeyFormatError, mask
 
@@ -246,33 +247,30 @@ class Api:
         c = self._ctx
         st = c.keys.status()            # {has_key, masked, backend}: the key itself never reaches the page
         m = c.storage.get_settings().get("claude_model") or DEFAULT_MODEL
-        st.update({"model": m if m in MODEL_IDS else DEFAULT_MODEL, "models": MODELS,
+        st.update({"provider": c.claude.provider(), "account_models": ACCOUNT_MODELS,
+                   "account_model": c.storage.get_settings().get("claude_account_model") or "sonnet",
+                   "model": m if m in MODEL_IDS else DEFAULT_MODEL, "models": MODELS,
                    "console_url": "https://console.anthropic.com/"})
         return st
 
-    # ---------------------------------------------------------- Claude desktop app connector (v0.5.0)
-    def _m_connector_status(self) -> Dict[str, Any]:
-        from ..mcp import desktop_config
-        st = desktop_config.status()
-        br = self._ctx.extra.get("bridge")
-        st["bridge"] = br.status() if br else {"running": False}
+    # ---------------------------------------------------------- Claude plan through Claude Code (v0.6.0)
+    def _m_claude_account_status(self, refresh: bool = True) -> Dict[str, Any]:
+        """Slow (starts claude twice), so the page asks for it separately."""
+        code = self._ctx.claude.code
+        st = code.status(refresh=refresh) if code else {"installed": False, "ready": False}
+        st.pop("config_dir", None)
+        st["install_cmd"] = INSTALL_CMD
         return st
 
-    def _m_connector_add(self) -> Dict[str, Any]:
-        from ..mcp import desktop_config
-        try:
-            desktop_config.add()
-        except (RuntimeError, ValueError, OSError) as e:
-            raise QueryError(str(e))
-        return self._m_connector_status()
+    def _m_claude_account_signin(self) -> Dict[str, Any]:
+        self._ctx.claude.code.open_sign_in()
+        return {"ok": True}
 
-    def _m_connector_remove(self) -> Dict[str, Any]:
-        from ..mcp import desktop_config
-        try:
-            desktop_config.remove()
-        except (ValueError, OSError) as e:
-            raise QueryError(str(e))
-        return self._m_connector_status()
+    def _m_claude_set_provider(self, provider: str) -> Dict[str, Any]:
+        if provider not in ("account", "api"):
+            raise QueryError(f"Unknown choice {provider!r}")
+        self._ctx.storage.set_settings({"claude_provider": provider})
+        return self._claude_status()
 
     def _m_claude_status(self) -> Dict[str, Any]:
         return self._claude_status()
@@ -308,13 +306,16 @@ class Api:
         return self._claude_status()
 
     def _m_claude_set_model(self, model: str) -> Dict[str, Any]:
+        if model in {m["id"] for m in ACCOUNT_MODELS}:
+            self._ctx.storage.set_settings({"claude_account_model": model})
+            return self._claude_status()
         if model not in MODEL_IDS:
             raise QueryError(f"Unknown model {model!r}")
         self._ctx.storage.set_settings({"claude_model": model})
         return self._claude_status()
 
     def _m_chat_send(self, text: str = "", images: Any = None) -> Dict[str, Any]:
-        if not self._ctx.keys.get():
+        if self._ctx.claude.provider() == "api" and not self._ctx.keys.get():
             raise QueryError("Add your Claude API key in Settings → Ask Claude first.")
         return self._ctx.claude.send(text, images)
 

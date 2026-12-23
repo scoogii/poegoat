@@ -1001,12 +1001,43 @@ const SUGGESTED = ['What should I upgrade next?', 'Find a belt that fixes my cha
 const TOOL_LABEL = {search_trade: 'Searched trade', simulate_plan: 'Simulated plan', price_check: 'Checked poe.ninja', get_build_summary: 'Read your build',
   get_slot_needs: 'Read slot needs', make_trade_link: 'Built a trade link', get_character_detail: 'Read your character',
   pob_compare_item: 'Checked Path of Building', get_tree: 'Read your passive tree', diff_builds: 'Compared builds',
-  simulate_respec: 'Simulated a respec in Path of Building', find_path: 'Found a path on the tree', suggest_respec: 'Measured respec options'};
+  simulate_respec: 'Simulated a respec in Path of Building', find_path: 'Found a path on the tree', suggest_respec: 'Measured respec options', WebSearch: 'Searched the web', WebFetch: 'Read a web page'};
 // any tool without a label: "some_new_tool" -> "Some new tool"
 function toolLabel(name){ const n = String(name || ''); return TOOL_LABEL[n] || (n.replace(/_+/g, ' ').trim().replace(/^./, c => c.toUpperCase()) || 'Tool'); }
 S.chat = {version: -1, data: null, timer: null};
+/* Ask Claude runs on the user's Claude plan (through Claude Code, v0.6.0) or on their API key. */
 function claudeKeyForm(withSave){
-  const c = S.state.claude || {}, st = S.state.settings || {};
+  const c = S.state.claude || {}, st = S.state.settings || {}, acct = c.provider === 'account';
+  const save = withSave ? `<div class="toggles" style="grid-template-columns:1fr;margin-bottom:4px"><label class="toggle"><input type="checkbox" id="s-save-chats" ${st.save_chats !== false ? 'checked' : ''}><span></span>Save chats on this PC (the list in Ask Claude). Off: chats are kept in memory only until PoeGoat closes. Your API key is never saved in them.</label></div>` : '';
+  const tab = (id, name, sub) => `<button type="button" class="prov-tab${c.provider === id ? ' on' : ''}" data-prov="${id}" aria-pressed="${c.provider === id}"><b>${name}</b><span>${sub}</span></button>`;
+  return `<div class="prov-tabs">${tab('account', 'My Claude plan', 'Pro, Max or other paid plan. Counts towards your plan limits.')}${tab('api', 'API key', 'Pay per use, billed by Anthropic.')}</div>
+    <div class="prov-body">${acct ? accountForm() : apiKeyForm()}</div>${save}`;
+}
+function accountForm(){
+  const c = S.state.claude || {}, a = S.acct;
+  if (!a) return '<p class="fine">Checking for Claude Code…</p>';
+  const cmd = `<div class="input-row"><input type="text" readonly value="${esc(a.install_cmd)}" aria-label="Install command"><button type="button" class="btn btn-ghost" data-acct="copy">Copy</button></div>`;
+  const step = (n, done, title, body) => `<li class="${done ? 'done' : ''}"><b>${done ? '✓ ' : ''}${title}</b>${done ? '' : `<div>${body}</div>`}</li>`;
+  const recheck = '<button type="button" class="btn btn-gold" data-acct="recheck">Check again</button>';
+  if (a.ready) return `<p style="margin:0 0 10px"><span class="tag tag-ok">Ready</span> Signed in to Claude Code${a.email ? ` as <b>${esc(a.email)}</b>` : ''}${a.plan ? ` (${esc(a.plan)})` : ''}, version ${esc(a.version || '?')}.</p>
+    <label class="field"><span class="label">Model</span><select class="ck-model">${(c.account_models || []).map(m => `<option value="${esc(m.id)}" ${m.id === c.account_model ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select><span class="field-note">${(c.account_models || []).map(m => `${esc(m.label.replace(/^Claude | \(latest\)$/g, ''))}: ${esc(m.note)}`).join(' · ')}</span></label>
+    <p class="fine">PoeGoat runs your own copy of Claude Code for each question, with only web search and PoeGoat's tools switched on. PoeGoat never sees your Claude login. <button type="button" class="link-btn" data-acct="recheck">Check again</button></p>`;
+  return `${a.problem ? `<p class="fine v-warn">${esc(a.problem)}</p>` : ''}<ol class="setup-steps">
+    ${step(1, a.installed && !a.outdated, 'Install Claude Code, Anthropic\'s own program', `Press the Windows key, type <b>PowerShell</b>, open it, paste this and press Enter:${cmd}`)}
+    ${step(2, a.logged_in, 'Sign in to Claude Code', `You need a paid Claude plan. This opens Claude Code in its own window, which sends you to Anthropic's sign-in page. PoeGoat never sees your login.<br><button type="button" class="btn btn-ghost" data-acct="signin" ${a.installed ? '' : 'disabled'}>Open Claude Code sign-in</button>`)}
+    ${step(3, false, 'Come back here', recheck)}</ol>`;
+}
+function wireAccountForm(root, refresh){
+  const load = async force => { try { S.acct = await backend.call('claude_account_status', {refresh: !!force}); } catch (e) { S.acct = {installed: false, install_cmd: '', problem: e.message}; }
+    if (root.isConnected) refresh(S.state.claude); };
+  if (!S.acct) load(false);
+  root.querySelectorAll('[data-acct]').forEach(b => b.onclick = async () => { const act = b.dataset.acct;
+    if (act === 'copy') return copy(S.acct.install_cmd, 'Copied. Paste it into PowerShell.');
+    if (act === 'recheck') { b.disabled = true; b.textContent = 'Checking…'; return load(true); }
+    try { await backend.call('claude_account_signin'); toast('Claude Code is opening', 'Finish signing in there, then click Check again.', 'info', 6000); } catch (e) { toast('Could not open Claude Code', e.message, 'error'); } });
+}
+function apiKeyForm(){
+  const c = S.state.claude || {};
   const models = (c.models || []).map(m => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.label)}</option>`).join('');
   const notes = (c.models || []).map(m => `${esc(m.label.replace('Claude ', ''))}: ${esc(m.note)}`).join(' · ');
   return `<p class="fine" style="margin-top:0">Ask Claude uses <b>your own</b> Claude API key: create one at <b>console.anthropic.com</b> → API keys. Usage is billed to your Anthropic account by Anthropic (PoeGoat adds nothing). The key is stored in Windows Credential Manager, is sent only to api.anthropic.com, and is never shown again.</p>
@@ -1015,15 +1046,18 @@ function claudeKeyForm(withSave){
         <button class="btn btn-ghost ck-test" type="button">Test</button><button class="btn btn-gold ck-save" type="button">Save</button></div>
       <span class="field-note ck-note">${c.has_key ? `Saved: <b>${esc(c.masked)}</b> in ${esc(c.backend)}.` : 'No key saved.'}</span></label>
     <div class="grid2"><label class="field"><span class="label">Model</span><select class="ck-model">${models}</select><span class="field-note">${notes}</span></label>
-      <div class="field" style="align-self:end">${c.has_key ? '<button class="btn btn-ghost btn-danger ck-remove" type="button">Remove key</button>' : ''}</div></div>
-    ${withSave ? `<div class="toggles" style="grid-template-columns:1fr;margin-bottom:4px"><label class="toggle"><input type="checkbox" id="s-save-chats" ${st.save_chats !== false ? 'checked' : ''}><span></span>Save chats on this PC (the list in Ask Claude). Off: chats are kept in memory only until PoeGoat closes. Your API key is never saved in them.</label></div>` : ''}`;
+      <div class="field" style="align-self:end">${c.has_key ? '<button class="btn btn-ghost btn-danger ck-remove" type="button">Remove key</button>' : ''}</div></div>`;
 }
 function wireClaudeKeyForm(root){
   if (!root) return;
   const note = root.querySelector('.ck-note'), keyIn = root.querySelector('.ck-key');
+  root.querySelectorAll('[data-prov]').forEach(b => b.onclick = async () => { try { refresh(await backend.call('claude_set_provider', {provider: b.dataset.prov})); } catch (e) { toast('Could not switch', e.message, 'error'); } });
   const say = (html, cls = '') => { note.className = 'field-note ck-note ' + cls; note.innerHTML = html; };
   const refresh = async st => { S.state.claude = st; if (S.page === 'claude') renderClaude(); else { const ws = !!root.querySelector('#s-save-chats'), on = ws && root.querySelector('#s-save-chats').checked;
     root.innerHTML = (root.querySelector('.panel-head') ? root.querySelector('.panel-head').outerHTML : '') + claudeKeyForm(ws); if (ws) root.querySelector('#s-save-chats').checked = on; wireClaudeKeyForm(root); } };
+  const mod = root.querySelector('.ck-model');
+  if (mod) mod.onchange = async e => { try { S.state.claude = await backend.call('claude_set_model', {model: e.target.value}); toast('Model changed', e.target.selectedOptions[0].textContent, 'ok', 2500); } catch (err) { toast('Could not change model', err.message, 'error'); } };
+  if (!keyIn) { wireAccountForm(root, refresh); return; }
   root.querySelector('.ck-test').onclick = async e => { e.target.disabled = true; say('Testing with Anthropic…');
     try { const r = await backend.call('claude_test', {key: keyIn.value.trim() || null, model: root.querySelector('.ck-model').value}); say(`Works: ${esc(r.masked || '')} can use <b>${esc(r.model)}</b>.`, 'v-ok'); }
     catch (err) { say(esc(err.message), 'v-bad'); } finally { e.target.disabled = false; } };
@@ -1031,17 +1065,19 @@ function wireClaudeKeyForm(root){
     try { const st = await backend.call('claude_save_key', {key: keyIn.value.trim(), model: root.querySelector('.ck-model').value}); keyIn.value = '';
       toast('Claude API key saved', `${st.masked} in ${st.saved_to}`, 'ok', 4000); if (st.warning) toast('Key saved', st.warning, 'warn', 8000); refresh(st); }
     catch (err) { say(esc(err.message), 'v-bad'); } finally { e.target.disabled = false; } };
-  root.querySelector('.ck-model').onchange = async e => { try { S.state.claude = await backend.call('claude_set_model', {model: e.target.value}); toast('Model changed', e.target.selectedOptions[0].textContent, 'ok', 2500); } catch (err) { toast('Could not change model', err.message, 'error'); } };
   const rm = root.querySelector('.ck-remove');
   if (rm) rm.onclick = async () => { if (!confirm('Remove the Claude API key from this PC?')) return; refresh(await backend.call('claude_remove_key')); toast('Key removed', '', 'ok', 2500); };
 }
 async function renderClaude(){
   try { S.state.claude = await backend.call('claude_status'); } catch (_) {}
-  const el = $('#page-claude'), c = S.state.claude || {};
-  if (!c.has_key) {
+  const el = $('#page-claude'), c = S.state.claude || {}, acct = c.provider === 'account';
+  if (acct && !S.acct) { el.innerHTML = '<div class="claude-setup panel"><p class="muted">Checking Claude Code…</p></div>';
+    try { S.acct = await backend.call('claude_account_status', {refresh: false}); } catch (e) { S.acct = {installed: false, problem: e.message}; }
+    if (S.page !== 'claude') return; }
+  if (S.chat.provider !== c.provider) { S.chat.provider = c.provider; if ($('#chat-log', el)) el.innerHTML = ''; }
+  if (acct ? !S.acct.ready : !c.has_key) {
     el.innerHTML = `<div class="claude-setup panel"><div class="claude-setup-head"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8.5 9.5h7M8.5 12.5h4.5"/></svg>
       <div><h2>Ask Claude about your build</h2><p class="muted">Claude reads your build, searches the trade site through your signed-in window, checks every plan against your caps, attributes and Spirit, and explains what to buy. You always click buy yourself.</p></div></div>
-      <ol class="setup-steps"><li>Open <b>console.anthropic.com</b>, sign in and create an API key.</li><li>Paste it below and click <b>Save</b>. PoeGoat tests it first.</li><li>Ask away. Usage is billed by Anthropic to your account.</li></ol>
       <div id="claude-setup-form">${claudeKeyForm()}</div></div>`;
     wireClaudeKeyForm($('#claude-setup-form')); return;
   }
@@ -1052,8 +1088,8 @@ async function renderClaude(){
         <div class="cl-items" id="cl-items"></div>
         <div class="cl-foot"><button class="link-btn danger" id="chat-delall" type="button">Delete all chats</button></div></aside>
       <div class="chat">
-      <div class="chat-head"><span class="chat-title" id="chat-title">New chat</span><span style="flex:1"></span><span class="dim">Model</span><select id="chat-model" class="w-auto">${(c.models || []).map(m => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>
-        <span class="dim chat-key">key ${esc(c.masked || '')}</span></div>
+      <div class="chat-head"><span class="chat-title" id="chat-title">New chat</span><span style="flex:1"></span><span class="dim">Model</span><select id="chat-model" class="w-auto">${((acct ? c.account_models : c.models) || []).map(m => `<option value="${esc(m.id)}" ${m.id === (acct ? c.account_model : c.model) ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>
+        <button type="button" class="link-btn chat-key" id="chat-prov" title="Change in Settings → Ask Claude">${acct ? 'Claude plan' : 'key ' + esc(c.masked || '')}</button></div>
       <div class="chat-main"><div class="chat-log" id="chat-log" aria-live="polite"></div>
         <button class="chat-jump" id="chat-jump" type="button" hidden>↓ Jump to latest</button></div>
       <div class="chat-attach" id="chat-attach" hidden></div>
@@ -1069,6 +1105,7 @@ async function renderClaude(){
       if (!confirm(`Delete all ${S.chat.list.chats.length} saved chats? This can't be undone.`)) return;
       try { const r = await backend.call('chat_delete_all'); S.chat.version = -1; renderChat(await backend.call('chat_poll')); showChatList(r); toast('Chats deleted', `${r.deleted} chat${r.deleted === 1 ? '' : 's'}`, 'ok', 3000); } catch (e) { toast('Could not delete', e.message, 'error'); } };
     $('#chat-model').onchange = async e => { S.state.claude = await backend.call('claude_set_model', {model: e.target.value}); };
+    $('#chat-prov').onclick = () => goClaudeSettings();
     $('#chat-log').addEventListener('click', chatClick);
     // Follow the answer only while you're at the bottom: scroll up to read and it stays put.
     $('#chat-log').addEventListener('scroll', () => { const l = $('#chat-log'); S.chat.follow = l.scrollHeight - l.scrollTop - l.clientHeight < 40; chatJumpBtn(); }, {passive: true});
@@ -1080,6 +1117,7 @@ async function renderClaude(){
   loadChatList();
   S.chat.version = -1; S.chat.follow = true; renderChat(await backend.call('chat_poll'));
 }
+function goClaudeSettings(){ go('settings'); setTimeout(() => { const p = $('#claude-settings'); if (p) p.scrollIntoView({block: 'start'}); }, 150); }
 const VOICE_TIP = 'Windows voice typing (Win+H). First use may ask you to enable it in Windows settings.';
 async function voiceTyping(){
   const t = $('#chat-text'); t.focus();
@@ -1185,7 +1223,7 @@ function renderChat(d){
   $('#chat-title').textContent = d.title || 'New chat';
   $('#chat-fine').textContent = 'Claude can be wrong. It never buys anything: buying is your click on the trade site. ' + (d.saving === false
     ? 'Saving is off: this conversation is kept in memory only until PoeGoat closes (Settings → Ask Claude).'
-    : 'Chats are saved on this PC (turn off in Settings → Ask Claude); your API key is never saved in them.');
+    : 'Chats are saved on this PC (turn off in Settings → Ask Claude); your API key is never saved in them.') + ((S.state.claude || {}).provider === 'account' && d.saving !== false ? ' Claude Code keeps its own copy, removed when you delete the chat.' : '');
   if ((wasBusy && !d.busy) || (S.chat.list && S.chat.list.current !== d.chat_id)) loadChatList();
   if (d.version !== S.chat.version) {
     S.chat.version = d.version;
@@ -1212,7 +1250,7 @@ function chatMsg(m, live, status){
     return `<div class="msg user"><div class="bubble">${imgs ? `<div class="chat-imgs">${imgs}</div>` : ''}${body}</div></div>`;
   }
   const parts = m.parts.map(p => p.type === 'text' ? `<div class="md">${md(p.text)}</div>` : p.type === 'tool' ? toolPart(p)
-    : p.type === 'error' ? `<div class="chat-error">${esc(p.text)}</div>` : `<div class="chat-note">${esc(p.text)}</div>`).join('');
+    : p.type === 'error' ? `<div class="chat-error">${esc(p.text)}${p.kind === 'signin' || p.kind === 'not_installed' ? ' <button type="button" class="btn btn-sm btn-ghost" data-claude-set>Open Settings</button>' : ''}</div>` : `<div class="chat-note">${esc(p.text)}</div>`).join('');
   const st = live ? `<div class="chat-status"><div class="spinner"></div>${esc(status || 'Thinking…')}</div>` : '';
   return `<div class="msg assistant"><div class="avatar" aria-hidden="true">C</div><div class="bubble">${parts}${st}</div></div>`;
 }
@@ -1221,6 +1259,8 @@ function toolArgs(p){
   if (p.name === 'search_trade') return `${a.slot || ''} ${Object.entries(a.stats || {}).map(([k, v]) => `${k.replace(/_/g, ' ')} ${v}+`).join(', ')}${a.max_price_ex ? ` · ≤ ${a.max_price_ex} ex` : ''}`;
   if (p.name === 'simulate_plan') return `${(a.changes || []).length} change${(a.changes || []).length === 1 ? '' : 's'}`;
   if (p.name === 'price_check') return a.item_name || '';
+  if (p.name === 'WebSearch') return a.query || '';
+  if (p.name === 'WebFetch') return String(a.url || '').replace(/^https?:\/\//, '').slice(0, 80);
   if (p.name === 'get_slot_needs') return a.slot || '';
   if (p.name === 'find_path') return a.notable || '';
   if (p.name === 'suggest_respec') return `${a.goal || ''}${a.reference && a.reference.length < 60 ? ' · ' + a.reference : ''}`;
@@ -1258,6 +1298,7 @@ function planCard(c){
     ${(c.violations || []).filter(v => v.new || v.worse).map(v => `<div class="v-bad" style="font-size:12.5px">⚠ ${esc(v.text)}</div>`).join('')}</div>`;
 }
 async function chatClick(e){
+  if (e.target.closest('[data-claude-set]')) { S.acct = null; goClaudeSettings(); return; }
   const im = e.target.closest('.chat-img'); if (im) { const imgs = $$('.chat-img'), i = imgs.indexOf(im); S.chatBig = S.chatBig === i ? null : i; imgs.forEach((x, j) => x.classList.toggle('big', j === S.chatBig)); return; }
   const q = e.target.closest('[data-q]'); if (q) { chatSend(q.dataset.q); return; }
   const a = e.target.closest('[data-trade-url]'); if (!a) return; e.preventDefault();
@@ -1299,9 +1340,6 @@ function renderSettings(){
       <div class="input-row" style="margin:6px 0 10px"><button class="btn btn-ghost btn-sm" type="button" id="btn-diag">Copy diagnostics</button>
         <button class="btn btn-ghost btn-sm" type="button" id="btn-logs">Open logs folder</button></div>
       <p class="fine">The app never sees or stores your password and never reads cookies. Your PoB code, searches and price history stay in a local SQLite file. The trade API is unofficial: the app searches only when you click, at a human pace.</p></div>
-    <div class="panel" id="connector-panel"><div class="panel-head"><h2>Use PoeGoat in the Claude app</h2><span class="tag tag-muted">optional</span></div>
-      <p style="margin:0 0 10px">Lets the Claude desktop app, signed in with your Claude account, use PoeGoat's tools: your character and gear, Path of Building damage/EHP, price checks, trade search and the passive tree. You get the full Claude app (web search, long chats, files, projects) and it runs on your Claude plan, not an API key.</p>
-      <div id="connector-body"><p class="fine">Checking for the Claude app…</p></div></div>
     <div class="panel" id="claude-settings"><div class="panel-head"><h2>Ask Claude</h2><span class="tag tag-muted">optional</span></div>
       ${claudeKeyForm(true)}</div>
     <div class="panel"><div class="panel-head"><h2>Build</h2></div>
@@ -1322,42 +1360,11 @@ function renderSettings(){
   $('#btn-leagues').onclick = async () => { try { const l = await backend.call('load_leagues'); toast('Leagues on the trade site', l.map(x => x.id).join(' · '), 'info', 8000); } catch (e) { toast('Could not load leagues', e.message, 'error'); } };
   $('#btn-save-settings').onclick = saveSettings;
   wireClaudeKeyForm($('#claude-settings'));
-  loadConnector();
   $('#btn-diag').onclick = async () => { try { copy(await backend.call('diagnostics'), 'Diagnostics copied: paste them into your bug report'); } catch (e) { toast('Could not collect diagnostics', e.message, 'error'); } };
   $('#btn-logs').onclick = async () => { try { toast(await backend.call('open_logs'), '', 'info', 4000); } catch (e) { toast('Could not open logs', e.message, 'error'); } };
   $('#btn-update-check').onclick = () => checkUpdates(true);
   $('#btn-update-install').onclick = installUpdate;
   if (S.update) showUpdateInSettings(S.update);
-}
-
-/* ---------------------------------------------------------------- Claude app connector (v0.5.0) */
-async function loadConnector(act){
-  const el = $('#connector-body'); if (!el) return;
-  let st;
-  try { st = await backend.call(act || 'connector_status'); }
-  catch (e) { if (act) toast(act === 'connector_add' ? 'Could not add PoeGoat' : 'Could not remove PoeGoat', e.message, 'error');
-    if (!act) { el.innerHTML = `<p class="fine v-warn">${esc(e.message)}</p>`; return; } st = await backend.call('connector_status').catch(() => null); if (!st) return; }
-  if (act === 'connector_add') toast('Added to the Claude app', 'Quit Claude from the system tray (right-click its icon → Quit) and open it again. Then ask it about your build.', 'success', 9000);
-  if (act === 'connector_remove') toast('Removed from the Claude app', 'Restart the Claude app to finish.', 'info', 5000);
-  const live = st.bridge && st.bridge.running ? `<span class="tag tag-ok">PoeGoat is ready for Claude</span>` : `<span class="tag tag-warn">Connector bridge not running</span>`;
-  const used = st.bridge && st.bridge.calls ? ` <span class="fine">Claude has used ${st.bridge.calls} tool${st.bridge.calls === 1 ? '' : 's'} this session (last: ${esc(st.bridge.last_call || '')}).</span>` : '';
-  let main;
-  if (!st.command) main = `<p class="fine v-warn">The connector program (poegoat-mcp.exe) is missing from the PoeGoat folder. Reinstall PoeGoat.</p>`;
-  else if (!st.claude_found) main = `<p class="fine">The Claude desktop app isn't installed on this PC (or hasn't been opened yet). Get it from <b>claude.ai/download</b>, sign in, open it once, then come back here.</p>
-      <button class="btn btn-ghost btn-sm" type="button" id="conn-recheck">Check again</button>`;
-  else if (st.added && st.current) main = `<p style="margin:0 0 8px"><span class="tag tag-ok">Added</span> In the Claude app, ask something like <i>"Using PoeGoat, what should I upgrade next?"</i> Claude asks before it uses a PoeGoat tool the first time.</p>
-      <div class="input-row"><button class="btn btn-ghost btn-sm" type="button" id="conn-remove">Remove from the Claude app</button></div>`;
-  else main = `<div class="input-row"><button class="btn btn-gold" type="button" id="conn-add">${st.added ? 'Update in the Claude app' : 'Add to the Claude app'}</button></div>
-      <p class="fine">${st.added ? 'PoeGoat moved or was reinstalled, so the Claude app points at an old copy. ' : ''}This adds a "poegoat" entry to the Claude app's settings file (a backup of the old file is kept). Restart the Claude app afterwards.</p>`;
-  el.innerHTML = `<p style="margin:0 0 10px">${live}${used}</p>${main}
-    <details class="fine" style="margin-top:10px"><summary>How it works / set it up by hand</summary>
-      <p>The Claude app starts <code>poegoat-mcp.exe</code>, which passes Claude's requests to PoeGoat on this PC only (127.0.0.1, with a secret key). PoeGoat must be open; if it isn't, it's started when Claude first needs it. The tools only read and calculate: nothing buys, travels or touches the game, and your API key isn't used.</p>
-      ${st.snippet ? `<p>To add it yourself: Claude app → Settings → Developer → Edit Config, and merge this into the file:</p><pre class="snippet">${esc(st.snippet)}</pre><button class="btn btn-ghost btn-sm" type="button" id="conn-copy">Copy</button>` : ''}
-    </details>`;
-  if ($('#conn-add')) $('#conn-add').onclick = () => loadConnector('connector_add');
-  if ($('#conn-remove')) $('#conn-remove').onclick = () => loadConnector('connector_remove');
-  if ($('#conn-recheck')) $('#conn-recheck').onclick = () => loadConnector();
-  if ($('#conn-copy')) $('#conn-copy').onclick = () => copy(st.snippet, 'Copied');
 }
 
 /* ---------------------------------------------------------------- updates */
