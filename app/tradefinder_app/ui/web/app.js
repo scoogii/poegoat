@@ -1025,16 +1025,26 @@ function accountForm(){
   return `${a.problem ? `<p class="fine v-warn">${esc(a.problem)}</p>` : ''}<ol class="setup-steps">
     ${step(1, a.installed && !a.outdated, 'Install Claude Code, Anthropic\'s own program', `Press the Windows key, type <b>PowerShell</b>, open it, paste this and press Enter:${cmd}`)}
     ${step(2, a.logged_in, 'Sign in to Claude Code', `You need a paid Claude plan. This opens Claude Code in its own window, which sends you to Anthropic's sign-in page. PoeGoat never sees your login.<br><button type="button" class="btn btn-ghost" data-acct="signin" ${a.installed ? '' : 'disabled'}>Open Claude Code sign-in</button>`)}
-    ${step(3, false, 'Come back here', recheck)}</ol>`;
+    ${step(3, false, 'Come back here', `PoeGoat notices within a few seconds.<br>${recheck}`)}</ol>`;
 }
 function wireAccountForm(root, refresh){
-  const load = async force => { try { S.acct = await backend.call('claude_account_status', {refresh: !!force}); } catch (e) { S.acct = {installed: false, install_cmd: '', problem: e.message}; }
-    if (root.isConnected) refresh(S.state.claude); };
-  if (!S.acct) load(false);
+  // While setup isn't finished, look again every few seconds: installing and signing in happen outside PoeGoat.
+  const load = async (force, asked) => {
+    const old = JSON.stringify(S.acct); let a;
+    try { a = await backend.call('claude_account_status', {refresh: !!force}); } catch (e) { a = {installed: false, install_cmd: '', problem: e.message}; }
+    if (asked && !a.ready && !a.problem) a.problem = a.installed ? 'Claude Code says nobody is signed in on this PC yet. Use the sign-in button below and finish in the window that opens. Being signed in to the Claude app or claude.ai doesn\'t count.'
+      : 'PoeGoat can\'t find Claude Code yet. If the installer has finished, restart PoeGoat and check again.';
+    if (!asked && S.acct && S.acct.problem && !a.ready && !a.problem && S.acct.installed === a.installed) a.problem = S.acct.problem;
+    S.acct = a;
+    if (!root.isConnected) return;
+    if (asked || JSON.stringify(a) !== old) { if (a.ready) toast('Claude Code is ready', a.email ? `Signed in as ${a.email}` : '', 'ok', 4000); refresh(S.state.claude); }
+    else again(); };
+  const again = () => { clearTimeout(S.acctTimer); if (S.acct && !S.acct.ready) S.acctTimer = setTimeout(() => { if (root.isConnected) document.hidden ? again() : load(true); }, 4000); };
+  if (!S.acct) load(false); else again();
   root.querySelectorAll('[data-acct]').forEach(b => b.onclick = async () => { const act = b.dataset.acct;
     if (act === 'copy') return copy(S.acct.install_cmd, 'Copied. Paste it into PowerShell.');
-    if (act === 'recheck') { b.disabled = true; b.textContent = 'Checking…'; return load(true); }
-    try { await backend.call('claude_account_signin'); toast('Claude Code is opening', 'Finish signing in there, then click Check again.', 'info', 6000); } catch (e) { toast('Could not open Claude Code', e.message, 'error'); } });
+    if (act === 'recheck') { b.disabled = true; b.textContent = 'Checking…'; return load(true, true); }
+    try { await backend.call('claude_account_signin'); toast('Claude Code is opening', 'Finish signing in there. PoeGoat notices by itself.', 'info', 6000); } catch (e) { toast('Could not open Claude Code', e.message, 'error'); } });
 }
 function apiKeyForm(){
   const c = S.state.claude || {};
@@ -1071,8 +1081,8 @@ function wireClaudeKeyForm(root){
 async function renderClaude(){
   try { S.state.claude = await backend.call('claude_status'); } catch (_) {}
   const el = $('#page-claude'), c = S.state.claude || {}, acct = c.provider === 'account';
-  if (acct && !S.acct) { el.innerHTML = '<div class="claude-setup panel"><p class="muted">Checking Claude Code…</p></div>';
-    try { S.acct = await backend.call('claude_account_status', {refresh: false}); } catch (e) { S.acct = {installed: false, problem: e.message}; }
+  if (acct && !(S.acct && S.acct.ready) && !$('.claude-setup .prov-tabs', el)) { el.innerHTML = '<div class="claude-setup panel"><p class="muted">Checking Claude Code…</p></div>';
+    try { S.acct = await backend.call('claude_account_status', {refresh: true}); } catch (e) { S.acct = {installed: false, problem: e.message}; }
     if (S.page !== 'claude') return; }
   if (S.chat.provider !== c.provider) { S.chat.provider = c.provider; if ($('#chat-log', el)) el.innerHTML = ''; }
   if (acct ? !S.acct.ready : !c.has_key) {
