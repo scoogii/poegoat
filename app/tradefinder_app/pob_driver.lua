@@ -241,11 +241,23 @@ local function applyTree(t)
 	for id, v in pairs(st.masteryEffects or { }) do if not remove[id] then mastery[id] = v end end
 	importTree(st, list, ws, ov, mastery)
 	local attr = t.attr ~= json.null and t.attr or { }
+	local picks = { }
 	for _, id in ipairs(added) do
 		local node = spec.nodes[id]
 		if node and node.isAttribute then
-			spec:SwitchAttributeNode(id, tonumber(attr[tostring(id)] or attr[id]) or 1)
+			picks[id] = tonumber(attr[tostring(id)] or attr[id]) or 1
 		end
+	end
+	for id, pick in pairs(attr) do         -- an already allocated node: switch its pick (Int -> Dex)
+		id = tonumber(id)
+		local node = id and spec.nodes[id]
+		if node and node.isAttribute and have[id] and not picks[id] then picks[id] = tonumber(pick) or 1 end
+	end
+	if next(picks) then
+		for id, pick in pairs(picks) do spec:SwitchAttributeNode(id, pick) end
+		-- SwitchAttributeNode only records the pick; importing again puts it on the allocated nodes
+		for id in pairs(picks) do ov[id] = spec.hashOverrides[id] end
+		importTree(st, list, ws, ov, mastery)
 	end
 	if #unknown > 0 then error("not on the passive tree: node " .. table.concat(unknown, ", ")) end
 end

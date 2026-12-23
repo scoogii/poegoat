@@ -56,7 +56,7 @@ class RequestShapeTests(unittest.TestCase):
         self.assertEqual({t["name"] for t in b["tools"]},
                          {"get_build_summary", "get_slot_needs", "search_trade", "make_trade_link", "price_check",
                           "simulate_plan", "get_character_detail", "pob_compare_item", "get_tree", "diff_builds",
-                      "simulate_respec", "find_path", "suggest_respec"})
+                      "simulate_respec", "find_path", "suggest_respec", "fix_attributes"})
         for t in b["tools"]:
             self.assertEqual(t["input_schema"]["type"], "object")
         sysp = b["system"]

@@ -190,7 +190,16 @@ class Tree:
                 seen |= bfs(normal, (alloc - ws_all) | (ids & alloc), "")
         if aroot is not None:
             seen |= bfs([aroot], alloc, spec.ascendancy)
-        return seen
+        # Campaign quest rewards (PoB 0.27+ exports them as allocated nodes): free, and linked to nothing.
+        return seen | {n for n in alloc if self.is_quest_reward(n)}
+
+    def is_quest_reward(self, nid: int) -> bool:
+        return nid in self.nodes and not self.adj.get(nid) and "f" in self.flags.get(nid, "")
+
+    def quest_spirit(self, spec: Spec) -> float:
+        """Spirit the export already includes through its quest reward nodes."""
+        return float(sum(int(m.group(1)) for n in spec.alloc if self.is_quest_reward(n) for s in self.stats(n)
+                         for m in [re.match(r"\+(\d+) to Spirit$", s)] if m))
 
     def orphans(self, spec: Spec, alloc: Optional[Set[int]] = None,
                 weapon_sets: Optional[Dict[int, Set[int]]] = None) -> Set[int]:

@@ -3,6 +3,17 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.6.2
+
+**Fixed**
+- **Claude answers what you asked instead of going shopping.** It now searches trade only when you ask to buy, find or upgrade an item, or agree to its offer to look. Passive tree, skill and mechanics questions are answered with the tree, gems and gear you already have.
+- **Respec answers failed for builds exported by newer Path of Building versions.** Campaign quest rewards are now part of the export, and PoeGoat took them for disconnected passives and refused every respec.
+- **Spirit was 100 too high for those builds.** The export already includes the quest Spirit, and PoeGoat added it again.
+- **Attribute passives in a respec had no effect** in the Path of Building numbers. They do now.
+
+**New**
+- **Attribute fixer.** Ask "my dex is too low for this skill" and Claude works out the cheapest fix on your tree: which attribute passives to switch, or which nearby ones to add, checked in Path of Building on both weapon sets.
+
 ## v0.6.1
 
 **Fixed**

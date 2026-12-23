@@ -404,9 +404,9 @@ def _norm_tree(tree: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         return None
     add = sorted({int(x) for x in tree.get("add") or []})
     rem = sorted({int(x) for x in tree.get("remove") or []})
-    if not add and not rem:
+    attr = {str(int(k)): int(v) for k, v in sorted((tree.get("attr") or {}).items()) if int(k) not in rem}
+    if not add and not rem and not attr:
         return None
-    attr = {str(int(k)): int(v) for k, v in (tree.get("attr") or {}).items() if int(k) in add}
     return {"add": add, "remove": rem, "attr": attr}
 
 
