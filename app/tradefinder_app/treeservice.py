@@ -113,6 +113,14 @@ class TreeService:
                 raise TreeError(f"no reference build named {name!r}" + (f"; you have: {', '.join(names)}" if names else
                                                                         "; add some under Character → Reference builds"))
             return f.read_text(encoding="utf-8"), f"Reference {name}"
+        if r.startswith("paste:"):
+            code = (getattr(self, "pastes", None) or {}).get(r)
+            if not code:
+                raise TreeError(f"no pasted build {r} in this chat; ask the user to paste the PoB code again")
+            try:
+                return pob.decode(code), "Pasted build"
+            except pob.PobError as e:
+                raise TreeError(f"couldn't read that pasted build: {e}") from None
         if r.startswith("snapshot:"):
             sid = r.split(":", 1)[1].strip()
             if not sid.isdigit():

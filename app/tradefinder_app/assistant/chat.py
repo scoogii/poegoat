@@ -14,6 +14,8 @@ from __future__ import annotations
 import base64
 import binascii
 import copy
+import hashlib
+import re
 import datetime as _dt
 import json
 import threading
@@ -26,7 +28,7 @@ from .keystore import redact
 from .tools import MAX_SEARCHES, ToolRunner
 
 MAX_STEPS = 12
-MAX_TOKENS = 8000
+MAX_TOKENS = 16000          # v0.4.11: 8000 left long answers (and thinking) no room
 FINAL_NUDGE = ("(PoeGoat: {why} Answer the question now in words, from what you already have: a short summary "
                "and a concrete recommendation. Do not call tools.)")
 # Pasted / dropped screenshots (v0.4.9). The page shrinks them before sending; these are backstops.
@@ -126,7 +128,7 @@ whose result has ok=true, or else state each remaining violation and how to fix 
 - Never do resistance, attribute or Spirit arithmetic yourself. Quote the simulator's numbers (before → after, \
 shortfalls such as "lightning 54%: needs +21").
 - PASSIVE TREE RULE: for any passive tree question use get_tree (the allocated tree), find_path (cost of reaching \
-a notable), diff_builds (vs a reference build "ref:<name>", a snapshot "snapshot:<id>", or a PoB code) and \
+a notable), diff_builds (vs a reference build "ref:<name>", a snapshot "snapshot:<id>", or a build the user pasted, "paste:<id>"; never copy a PoB code into a tool) and \
 suggest_respec (goal ehp/dps/balanced: PoB-measured respec options). ALWAYS call simulate_respec with the exact \
 nodes to add and remove before recommending a respec, and quote its Path of Building numbers (e.g. "EHP 6,778 → \
 8,210 (+21.1%), Oil Grenade DPS unchanged"). State the cost: points added, points refunded, and that refunds \
@@ -202,6 +204,71 @@ def make_title(text: str, n: int = 60) -> str:
     return (cut if len(cut) > n // 2 else t[:n]).rstrip(",.;:-") + "…"
 
 
+# ------------------------------------------------------------------ pasted PoB codes (v0.4.11)
+# A PoB code is ~10-20k characters. Pasted into a question it used to go to Claude as text, and Claude then
+# tried to copy it into a tool call (reference = the code), ran out of output tokens part-way through, and
+# every answer after that came back empty ("Answer cut off"). Codes are now kept on this PC as "paste:<id>"
+# and Claude only ever sees that short id plus a one-line summary.
+POB_CODE_IN_TEXT = re.compile(r"e[AFJN][A-Za-z0-9_\-+/]{300,}={0,2}")
+
+
+def paste_id(code: str) -> str:
+    return "paste:" + hashlib.sha1(code.encode("ascii", "ignore")).hexdigest()[:8]
+
+
+def _paste_label(code: str) -> str:
+    try:
+        from .. import pob
+        xml = pob.decode(code)
+        sm = pob.summarise(xml)
+        skill = re.search(r'<Skill [^>]*enabled="true"[^>]*>\s*<Gem [^>]*nameSpec="([^"]+)"', xml)
+        return f"{sm.ascendancy if sm.ascendancy not in ('?', 'None') else sm.class_name} L{sm.level}" + \
+               (f", first skill {skill.group(1)}" if skill else "")
+    except Exception:
+        return "couldn't be read as a Path of Building build"
+
+
+def shelve_codes(text: str, pastes: Dict[str, str]) -> str:
+    """Replace every PoB code in `text` with a short placeholder; remember the code in `pastes`."""
+    if not isinstance(text, str) or len(text) < 300 or not POB_CODE_IN_TEXT.search(text):
+        return text
+
+    def rep(m: "re.Match[str]") -> str:
+        code = m.group(0)
+        pid = paste_id(code)
+        pastes[pid] = code
+        return (f"[The user pasted a Path of Building code: {pid} ({_paste_label(code)}, {len(code):,} characters, "
+                f"kept by PoeGoat). Pass reference \"{pid}\" to diff_builds / suggest_respec to read it; "
+                "never write the code itself.]")
+    return POB_CODE_IN_TEXT.sub(rep, text)
+
+
+def shelve_history(messages: List[Dict[str, Any]], pastes: Dict[str, str]) -> List[Dict[str, Any]]:
+    """Copy of the history with PoB codes swapped for placeholders (user text and tool inputs)."""
+    out = []
+    for m in messages:
+        c = m.get("content")
+        if isinstance(c, str):
+            m = dict(m, content=shelve_codes(c, pastes))
+        elif isinstance(c, list):
+            nc = []
+            for b in c:
+                if isinstance(b, dict) and b.get("type") == "text":
+                    b = dict(b, text=shelve_codes(b.get("text", ""), pastes))
+                elif isinstance(b, dict) and b.get("type") == "tool_use" and isinstance(b.get("input"), dict):
+                    inp = {}
+                    for k, v in b["input"].items():
+                        if isinstance(v, str) and POB_CODE_IN_TEXT.fullmatch(v.strip()):
+                            pastes[paste_id(v.strip())] = v.strip()
+                            v = paste_id(v.strip())
+                        inp[k] = v
+                    b = dict(b, input=inp)
+                nc.append(b)
+            m = dict(m, content=nc)
+        out.append(m)
+    return out
+
+
 def strip_old_thinking(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Copy of the history with thinking/redacted_thinking blocks removed from assistant turns."""
     out: List[Dict[str, Any]] = []
@@ -238,6 +305,9 @@ class ChatSession:
         self.last_request: Optional[Dict[str, Any]] = None     # for tests: the last body sent
         self.chat_id: Optional[int] = None                     # saved chat being continued (None = new)
         self.title = ""
+        self.pastes: Dict[str, str] = {}                       # paste:<id> -> PoB code, shared with the tools
+        if hasattr(self.tools, "pastes"):
+            self.tools.pastes = self.pastes
 
     # ------------------------------------------------------------------ public
     def model(self) -> str:
@@ -267,9 +337,9 @@ class ChatSession:
             self.ui.append({"role": "assistant", "parts": []})
             self._bump()
         if self.run_async:
-            threading.Thread(target=self._run, args=(user_content(text, imgs),), daemon=True, name="ask-claude").start()
+            threading.Thread(target=self._run, args=(user_content(shelve_codes(text, self.pastes), imgs),), daemon=True, name="ask-claude").start()
         else:
-            self._run(user_content(text, imgs))
+            self._run(user_content(shelve_codes(text, self.pastes), imgs))
         return self.poll()
 
     def stop(self) -> Dict[str, Any]:
@@ -286,6 +356,7 @@ class ChatSession:
         with self._lock:
             self.api_messages, self.ui, self.status = [], [], ""
             self.chat_id, self.title = None, ""
+            self.pastes.clear()
             self.gen += 1
             self._bump()
         return self.poll()
@@ -314,6 +385,7 @@ class ChatSession:
         if not self.title:
             first = next((p.get("text", "") for m in self.ui if m["role"] == "user" for p in m["parts"]
                           if p.get("type", "text") == "text"), "")
+            first = POB_CODE_IN_TEXT.sub("(PoB code)", first).strip()
             self.title = make_title(first) if first else "Screenshot"
         try:
             self.chat_id = self.ctx.storage.save_chat(self.chat_id, redact(self.title, self.key()),
@@ -332,8 +404,12 @@ class ChatSession:
             c = self.ctx.storage.get_chat(int(chat_id))
             if not c:
                 raise ValueError("That chat doesn't exist any more.")
-            self.api_messages = strip_old_thinking(c["api_messages"])
             self.ui, self.status = c["ui"], ""
+            self.pastes.clear()
+            for m in self.ui:                              # the codes themselves live in the transcript
+                for p in m.get("parts", []) if m.get("role") == "user" else []:
+                    shelve_codes(p.get("text", "") if p.get("type", "text") == "text" else "", self.pastes)
+            self.api_messages = shelve_history(strip_old_thinking(c["api_messages"]), self.pastes)
             self.chat_id, self.title = c["id"], c["title"]
             self.gen += 1
             self._bump()
@@ -391,7 +467,7 @@ class ChatSession:
         # Earlier turns go back WITHOUT their thinking blocks: their signatures are bound to the exact
         # conversation they came from, and the system prompt changes when the build is synced, the model
         # is switched or a question ended early. The API accepts past turns without thinking.
-        msgs = strip_old_thinking(snapshot) + [{"role": "user", "content": copy.deepcopy(text)}]
+        msgs = shelve_history(strip_old_thinking(snapshot), self.pastes) + [{"role": "user", "content": copy.deepcopy(text)}]
         system = self.system_prompt()
         if hasattr(self.tools, "begin_question"):
             self.tools.begin_question()                   # resets the per-question search budget
@@ -412,11 +488,17 @@ class ChatSession:
                 uses = [b for b in content if b.get("type") == "tool_use"]
                 if msg.get("stop_reason") != "tool_use" or not uses or last:
                     kept = [b for b in content if b.get("type") != "tool_use"]   # tools can't run any more
+                    if msg.get("stop_reason") == "max_tokens" and not _has_text(kept):
+                        kept = []                                 # only thinking / a half-written tool call
                     if kept:
                         msgs = msgs + [{"role": "assistant", "content": kept}]
                     if msg.get("stop_reason") == "max_tokens":
-                        self._append_text("\n\n*(Answer cut off: it hit the length limit. Ask me to continue.)*")
-                        answered = True
+                        if _has_text(kept):
+                            self._append_text("\n\n*(Answer cut off: it hit the length limit. Ask me to continue.)*")
+                            answered = True
+                        else:   # nothing usable (e.g. a tool call too long to finish): get a written answer instead
+                            why = "the last step ran out of room before it finished, so answer in words now."
+                            answered = False
                     else:
                         answered = _has_text(kept) and not (uses and last)
                     if uses and last:

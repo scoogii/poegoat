@@ -175,10 +175,10 @@ TREE_TOOL_DEFS: List[Dict[str, Any]] = [
                     "into clusters named by their notables, with points), ascendancy, gear per slot (item names and "
                     "key mod differences), skills (gems, supports, levels, quality, weapon sets: added/removed/"
                     "changed) and every PoB stat with deltas. `reference`: 'ref:<name>' (a reference build the user "
-                    "added), 'snapshot:<id>' (a saved snapshot: how the build looked earlier), or a PoB code. "
+                    "added), 'snapshot:<id>' (a saved snapshot: how the build looked earlier), or 'paste:<id>' (a PoB code the user pasted into the chat). "
                     "Call with no reference to list what's available.",
      "input_schema": {"type": "object", "properties": {
-         "reference": {"type": "string", "description": "ref:<name> | snapshot:<id> | a PoB code"},
+         "reference": {"type": "string", "description": "ref:<name> | snapshot:<id> | paste:<id>. Never put a PoB code itself here."},
          "base": {"type": "string", "description": "default 'me' (the build now); or snapshot:<id> to compare two "
                                                   "snapshots"}}}},
     {"name": "simulate_respec",
@@ -214,7 +214,7 @@ TREE_TOOL_DEFS: List[Dict[str, Any]] = [
                     "10-20 s the first time (cached per build).",
      "input_schema": {"type": "object", "properties": {
          "goal": {"type": "string", "enum": ["ehp", "dps", "balanced"]},
-         "reference": {"type": "string", "description": "ref:<name>, snapshot:<id> or a PoB code; default: the most "
+         "reference": {"type": "string", "description": "ref:<name>, snapshot:<id> or paste:<id> (never the code itself); default: the most "
                                                         "similar reference build, else nearby notables"}},
          "required": ["goal"]}},
 ]
@@ -305,6 +305,7 @@ class ToolRunner:
     def __init__(self, ctx: Any):
         self.ctx = ctx
         self.searches = 0
+        self.pastes: Dict[str, str] = {}      # set by ChatSession: paste:<id> -> PoB code
 
     def begin_question(self) -> None:
         self.searches = 0
@@ -542,6 +543,7 @@ class ToolRunner:
         if svc is None:
             from ..treeservice import TreeService
             svc = self.ctx.tree = TreeService(self.ctx.trade, self._pob())
+        svc.pastes = self.pastes                      # PoB codes pasted into this chat (paste:<id>)
         return svc
 
     def _t_get_tree(self, a, progress):
