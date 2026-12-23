@@ -85,8 +85,8 @@ exe = EXE(
     version=version_info,
     upx=False,
 )
-# poegoat-mcp.exe: the Claude desktop app connector (tradefinder_app/mcp/stdio_server.py). A console exe, because
-# the Claude app talks to it over stdin/stdout; standard library only, sharing the Python runtime in _internal.
+# poegoat-mcp.exe: PoeGoat's tools for Claude Code (tradefinder_app/mcp/stdio_server.py). A console exe, because
+# Claude Code talks to it over stdin/stdout; standard library only, sharing the Python runtime in _internal.
 a_mcp = Analysis(
     [str(HERE / "mcp_main.py")],
     pathex=[str(HERE)],

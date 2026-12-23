@@ -46,6 +46,8 @@ class AppContext:
         try:
             if self.pob is not None:
                 self.pob.engine.stop()
+            if self.claude is not None:
+                self.claude.shutdown()
             self.storage.close()
         finally:
             applog.shutdown()
@@ -71,7 +73,9 @@ def build_context(transport: Transport, data_dir: Optional[Path] = None, *, demo
     from .assistant.keystore import KeyStore
     keys = keystore or KeyStore(d)
     ctx = AppContext(storage=storage, trade=trade, prices=prices, scorer=sc, updater=updater, demo=demo, keys=keys)
-    ctx.claude = ChatSession(ctx, ClaudeClient(keys.get, opener=claude_opener), keys.get)
+    from .assistant.claude_code import ClaudeCode
+    ctx.claude = ChatSession(ctx, ClaudeClient(keys.get, opener=claude_opener), keys.get,
+                             code=ClaudeCode(d / "claude-code"), data_dir=d)
     from .pobcompare import PobService
     ctx.pob = PobService(trade)               # starts LuaJIT only when first asked for a number
     trade.pob_weights = ctx.pob.weapon_weights  # "Best for my build" weapon weights from PoB (falls back itself)

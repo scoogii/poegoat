@@ -176,6 +176,7 @@ class WebviewShell:
             try:
                 if self.hotkey:
                     self.hotkey.stop()
+                self.ctx.claude.shutdown()       # the installer can't replace a running poegoat-mcp.exe
             finally:
                 os._exit(0)
         threading.Thread(target=bye, daemon=True).start()
@@ -265,9 +266,7 @@ def run(debug: bool = False) -> None:
 
     def quit_all(*_):
         try:
-            br = ctx.extra.get("bridge")
-            if br:
-                br.stop()                   # remove mcp-bridge.json so the connector knows PoeGoat is closed
+            ctx.claude.shutdown()           # stop a running Claude Code question and the tool bridge
         except Exception:
             pass
         shell.signin.shutdown()             # lets the sign-in window really close
@@ -277,12 +276,10 @@ def run(debug: bool = False) -> None:
 
     def on_start():
         ctx.prices.start_background()
-        try:                                # Claude desktop app connector (tradefinder_app/mcp)
-            from ..mcp.bridge import Bridge
-            ctx.extra["bridge"] = Bridge(ctx, paths.data_dir())
-            ctx.extra["bridge"].start()
-        except Exception as e:
-            applog.log.warning("Claude app connector bridge didn't start: %s", e)
+        if not s.get("connector_cleaned"):   # v0.5.0 could add PoeGoat to the Claude desktop app: take it out again
+            from ..mcp import desktop_config
+            desktop_config.remove()
+            ctx.storage.set_settings({"connector_cleaned": True})
         shell.restart_hotkey()
         if s.get("remember_signin", True) and s.get("signin_check_at_startup", True):
             shell.signin.start_hidden()     # a login saved in the WebView2 profile shows up by itself

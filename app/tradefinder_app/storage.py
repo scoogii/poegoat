@@ -87,6 +87,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "debug_logging": False,                # also save the last raw search/fetch (names redacted) to logs/
     # Ask Claude (the API key itself is NEVER stored here; see assistant/keystore.py)
     "claude_model": "claude-sonnet-5-5",
+    "claude_provider": None,               # v0.6.0: "account" (Claude plan via Claude Code) | "api" | None = pick
+    "claude_account_model": "sonnet",
+    "connector_cleaned": False,            # v0.6.0: v0.5.0's entry in the Claude desktop app was looked for once
     "pob_listing_dps": False,              # v0.4.4: also run Path of Building on weapon listings (slower)
     "save_chats": True,                    # v0.4.6: keep Ask Claude chats in this database (off = memory only)
     "last_ui_version": None,               # clears WebView2's HTTP caches once after an update (ui/webcache.py)
