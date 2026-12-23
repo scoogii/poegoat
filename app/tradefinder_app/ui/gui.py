@@ -19,7 +19,7 @@ import time
 import webbrowser
 from typing import Any, Dict, Optional
 
-from .. import __version__, paths
+from .. import applog, __version__, paths
 from ..context import build_context
 from ..trade.transport import WebviewFetchTransport
 from . import webcache, winstyle
@@ -264,6 +264,12 @@ def run(debug: bool = False) -> None:
     shell.tooltip = TooltipWindow(webview, ctx.storage.get_settings)
 
     def quit_all(*_):
+        try:
+            br = ctx.extra.get("bridge")
+            if br:
+                br.stop()                   # remove mcp-bridge.json so the connector knows PoeGoat is closed
+        except Exception:
+            pass
         shell.signin.shutdown()             # lets the sign-in window really close
         os._exit(0)
     main.events.closing += lambda: setattr(shell.signin, "quitting", True)
@@ -271,6 +277,12 @@ def run(debug: bool = False) -> None:
 
     def on_start():
         ctx.prices.start_background()
+        try:                                # Claude desktop app connector (tradefinder_app/mcp)
+            from ..mcp.bridge import Bridge
+            ctx.extra["bridge"] = Bridge(ctx, paths.data_dir())
+            ctx.extra["bridge"].start()
+        except Exception as e:
+            applog.log.warning("Claude app connector bridge didn't start: %s", e)
         shell.restart_hotkey()
         if s.get("remember_signin", True) and s.get("signin_check_at_startup", True):
             shell.signin.start_hidden()     # a login saved in the WebView2 profile shows up by itself

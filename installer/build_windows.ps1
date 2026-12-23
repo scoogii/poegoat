@@ -49,6 +49,17 @@ function Invoke-SelfTest([string]$exe) {
 # 3. packaged self-test
 Invoke-SelfTest (Resolve-Path "app/dist/PoeGoat/PoeGoat.exe")
 
+# 3b. Claude app connector: poegoat-mcp.exe answers MCP initialize + tools/list over stdio (PoeGoat not running)
+$mcp = Resolve-Path "app/dist/PoeGoat/poegoat-mcp.exe"
+$req = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' + "`n" +
+       '{"jsonrpc":"2.0","method":"notifications/initialized"}' + "`n" +
+       '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' + "`n"
+$mcpOut = $req | & $mcp 2>$null
+Write-Host $mcpOut
+if ($LASTEXITCODE -ne 0 -or -not ($mcpOut -match '"serverInfo"') -or -not ($mcpOut -match 'get_poegoat_context')) {
+  throw "poegoat-mcp.exe smoke test failed"
+}
+
 # 4. Inno Setup (preinstalled on windows-latest; installed with Chocolatey if not)
 $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
   Where-Object { Test-Path $_ } | Select-Object -First 1

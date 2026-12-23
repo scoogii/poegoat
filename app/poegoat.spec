@@ -85,4 +85,22 @@ exe = EXE(
     version=version_info,
     upx=False,
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="PoeGoat", upx=False)
+# poegoat-mcp.exe: the Claude desktop app connector (tradefinder_app/mcp/stdio_server.py). A console exe, because
+# the Claude app talks to it over stdin/stdout; standard library only, sharing the Python runtime in _internal.
+a_mcp = Analysis(
+    [str(HERE / "mcp_main.py")],
+    pathex=[str(HERE)],
+    hiddenimports=["tradefinder_app.mcp.stdio_server"],
+    excludes=["tradefinder_app.demo", "tkinter", "unittest", "pydoc_data", "webview", "clr", "pythonnet"],
+    noarchive=False,
+)
+exe_mcp = EXE(
+    PYZ(a_mcp.pure), a_mcp.scripts, [],
+    exclude_binaries=True,
+    name="poegoat-mcp",
+    console=True,
+    icon=str(ICON) if ICON.exists() else None,
+    version=version_info,
+    upx=False,
+)
+coll = COLLECT(exe, a.binaries, a.datas, exe_mcp, a_mcp.binaries, a_mcp.datas, name="PoeGoat", upx=False)
