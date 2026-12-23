@@ -11,7 +11,7 @@ FORBIDDEN = ["build9", "similar_", "tradefinder_app/demo", "/refs/", "listings.j
              "ninja_character_mock", "similar_codes", "update_check.json", "tradefinder.sqlite3"]
 bad = sorted(f for f, l in zip(files, low) if any(x in "/" + l for x in FORBIDDEN))
 exe = "PoeGoat.exe" if sys.platform == "win32" else "PoeGoat"
-need = [exe, "bases.json", "tradefinder_app/ui/web/index.html", "tradefinder_app/ui/web/app.js", "tradefinder_app/ui/web/filters.js",
+need = [exe, "poegoat-mcp.exe" if sys.platform == "win32" else "poegoat-mcp", "bases.json", "tradefinder_app/ui/web/index.html", "tradefinder_app/ui/web/app.js", "tradefinder_app/ui/web/filters.js",
         "tradefinder_app/ui/web/tooltip.html", "tradefinder_app/ui/poegoat.ico"]
 # character sheet data and Path of Building (scripts/fetch_pob.py -> app/vendor/pob -> _internal/pob)
 need += ["tree_nodes.json", "pob_bases.json", "tradefinder_app/pob_driver.lua", "pob/src/HeadlessWrapper.lua",

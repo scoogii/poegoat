@@ -250,6 +250,30 @@ class Api:
                    "console_url": "https://console.anthropic.com/"})
         return st
 
+    # ---------------------------------------------------------- Claude desktop app connector (v0.5.0)
+    def _m_connector_status(self) -> Dict[str, Any]:
+        from ..mcp import desktop_config
+        st = desktop_config.status()
+        br = self._ctx.extra.get("bridge")
+        st["bridge"] = br.status() if br else {"running": False}
+        return st
+
+    def _m_connector_add(self) -> Dict[str, Any]:
+        from ..mcp import desktop_config
+        try:
+            desktop_config.add()
+        except (RuntimeError, ValueError, OSError) as e:
+            raise QueryError(str(e))
+        return self._m_connector_status()
+
+    def _m_connector_remove(self) -> Dict[str, Any]:
+        from ..mcp import desktop_config
+        try:
+            desktop_config.remove()
+        except (ValueError, OSError) as e:
+            raise QueryError(str(e))
+        return self._m_connector_status()
+
     def _m_claude_status(self) -> Dict[str, Any]:
         return self._claude_status()
 

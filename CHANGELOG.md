@@ -3,6 +3,16 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.5.0
+
+**New**
+- **Use PoeGoat in the Claude app.** The Claude desktop app, signed in with your Claude account, can now use PoeGoat's tools: your character and gear on both weapon sets, Path of Building damage and EHP for any item or respec, price checks, trade search through your signed-in session, the passive tree, build diffs and respec suggestions. You get the full Claude app (web search, long chats, files, projects, memory) and it runs on your Claude plan instead of an API key.
+  - Set it up in **Settings → Use PoeGoat in the Claude app → Add to the Claude app**, then restart the Claude app (right-click its tray icon → Quit, then open it). Ask it something like "Using PoeGoat, what should I upgrade next?"
+  - PoeGoat needs to be open. If it isn't, it's started the first time Claude uses one of its tools.
+  - It only reads and calculates: nothing buys, travels to hideouts or touches the game, and Claude asks before using a PoeGoat tool the first time.
+  - How it works: PoeGoat now ships a small `poegoat-mcp.exe`. The Claude app starts it, and it passes requests to PoeGoat on this PC only (127.0.0.1, with a secret key that changes every time PoeGoat starts).
+- Ask Claude inside PoeGoat stays as it is (API key) for quick questions.
+
 ## v0.4.11
 
 **Fixed**
