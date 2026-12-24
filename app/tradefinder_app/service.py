@@ -665,7 +665,7 @@ class TradeFinderService:
         qreq = SearchRequest.from_dict(req.to_dict())
         if req.sort != "best":
             return qreq, None
-        prof = self.profile()
+        prof = None if req.ignore_build else self.profile()
         m = getattr(self.scorer, "mod", None) if getattr(self.scorer, "mode", "") == "internal" else None
         derived: Optional[Dict[str, Any]] = None
         if req.weights_auto and prof is not None and m is not None:
@@ -685,7 +685,8 @@ class TradeFinderService:
                 final[k] = round(float(v), 2)
         if not final:
             qreq.sort, qreq.weights = "cheapest", []
-            why = ("load your build (Sync character) or set weights" if prof is None else
+            why = ("give the stat weights for that character" if req.ignore_build else
+                   "load your build (Sync character) or set weights" if prof is None else
                    "no stat of this item type can be weighted for your build")
             return qreq, {"active": False, "note": f"Best for my build needs weights: {why}. Sorted by price instead."}
         qreq.weights = [WeightWant(k, v) for k, v in sorted(final.items(), key=lambda kv: -kv[1])]
@@ -711,6 +712,8 @@ class TradeFinderService:
 
     def _session(self, request: Dict[str, Any], cap: Optional[int] = None) -> SearchSession:
         req = SearchRequest.from_dict(request)
+        if req.ignore_build:
+            req.keep_caps, req.weights_auto, req.target_slot = False, False, None
         caps_added = self.keep_caps(req) if req.keep_caps else []
         qreq, winfo = self.best_weights(req)
         body = build_query(qreq)
@@ -779,7 +782,7 @@ class TradeFinderService:
     def _score(self, sess: SearchSession, status=lambda m, w=None: None) -> Dict[str, Any]:
         req, body, league, fmt, results = sess.req, sess.body, sess.league, sess.fmt, sess.results
         status(f"Scoring {len(results)} listings…", None)
-        profile = self.profile()
+        profile = None if req.ignore_build else self.profile()
         # The slot picked in "Fill from my build" (e.g. Ring 2), else the category's slot; None = the scorer
         # picks (rings: the one it improves most; "Any": from the base type).
         slot = req.target_slot or SLOTS[req.slot].scorer_slot
@@ -813,7 +816,7 @@ class TradeFinderService:
                 "cached": sess.requests == 0 and sess.search is not None, "requests": sess.requests,
                 "fetched": len(results), "available": sess.available, "cap": sess.cap,
                 "can_load_more": sess.can_load_more, "scorer": self.scorer.status(), "query": body,
-                "request": sess.req.to_dict(), "build_loaded": profile is not None, "over_budget_dropped": dropped,
+                "request": sess.req.to_dict(), "build_loaded": profile is not None, "ignored_build": req.ignore_build, "over_budget_dropped": dropped,
                 "filter_mismatches": mismatched, "unreadable": broken, "budget_ex": budget_in_ex(req, rates)}
 
     def _cap_fix(self, rows: List[Row], req: SearchRequest) -> Optional[Dict[str, Any]]:
@@ -840,7 +843,8 @@ class TradeFinderService:
         first, cap = self._limits()
         n = max(1, min(int(max_results), HARD_MAX_RESULTS)) if max_results else first
         sess = self._session(request, cap=max(cap, n))
-        self.storage.set_settings({"last_request": sess.req.to_dict()})
+        if not sess.req.ignore_build:             # another character's search doesn't replace your Trade Finder form
+            self.storage.set_settings({"last_request": sess.req.to_dict()})
         client = self._client(sess, status, token or CancelToken())
         self._do_search(sess, client, use_cache)
         self._fetch_page(sess, client, n)

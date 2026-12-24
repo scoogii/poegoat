@@ -56,6 +56,12 @@ WEIGHT_IDS: Dict[str, Tuple[str, ...]] = {
     "added_phys_local": ("explicit.stat_1940865751",),
     "attack_speed_local": ("explicit.stat_210067635",),
     "crit_local": ("explicit.stat_2375316951",),
+    # attack / melee builds
+    "melee_levels": ("explicit.stat_9187492",),
+    "added_phys_attacks": _EI(3032590688),
+    "added_lightning_attacks": _EI(1754445556),
+    "added_lightning_local": ("explicit.stat_3336890334",),
+    "added_cold_local": ("explicit.stat_1037193709",),
     # grenade weapons (crossbows, cannons)
     "grenade_proj": _EI(1980802737),
     "grenade_twice": ("explicit.stat_538981065",),
@@ -74,12 +80,16 @@ TYPICAL: Dict[str, float] = {
     "ele_dmg_attacks": 40, "added_fire_attacks": 15, "added_fire_local": 40, "phys_local": 150,
     "added_phys_local": 25, "attack_speed_local": 12, "crit_local": 25, "grenade_proj": 1, "grenade_twice": 20,
     "grenade_cdr": 25, "grenade_dmg": 30,
+    "melee_levels": 2, "added_phys_attacks": 8, "added_lightning_attacks": 15, "added_lightning_local": 40,
+    "added_cold_local": 30,
 }
 
 # What each kind of item can roll (stats outside this list are never weighted for that category).
 _DEF = ("life", "fire_res", "cold_res", "lightning_res", "chaos_res", "str", "dex", "int")
 _WEAPON = ("phys_local", "added_phys_local", "added_fire_local", "attack_speed_local", "crit_local", "proj_levels",
            "ele_dmg_attacks", "fire_dmg", "ignite_mag", "str", "dex", "int")
+_MELEE = ("phys_local", "added_phys_local", "melee_levels", "added_lightning_local", "added_cold_local",
+          "added_fire_local", "attack_speed_local", "crit_local", "ele_dmg_attacks", "str", "dex", "int")
 _GRENADE = ("grenade_proj", "grenade_twice", "grenade_cdr", "grenade_dmg")
 ROLLABLE: Dict[str, Tuple[str, ...]] = {
     "accessory.ring": _DEF + ("all_ele_res_mod", "mana", "all_attr", "added_fire_attacks"),
@@ -100,6 +110,8 @@ ROLLABLE: Dict[str, Tuple[str, ...]] = {
     "weapon.twomace": _WEAPON,
     "weapon.onemace": _WEAPON,
     "weapon.talisman": _WEAPON,
+    "weapon.dagger": _MELEE,
+    "weapon.trap": _MELEE,
     "jewel": ("life_pct", "fire_dmg", "ignite_mag"),
 }
 WEAPON_DAMAGE_KEYS = ("phys_local", "added_phys_local", "added_fire_local", "attack_speed_local", "crit_local",

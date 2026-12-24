@@ -1,7 +1,8 @@
-"""Local bridge inside the running PoeGoat: lets poegoat-mcp.exe (started by Claude Code) call PoeGoat's tools.
+"""Local bridge inside the running PoeGoat: lets poegoat-mcp.exe call PoeGoat's tools.
 
-Runs only while Ask Claude is used with a Claude account. Listens on 127.0.0.1 only, on a random port, and every
-request must carry a random token. Both are written to ``<data dir>/mcp-bridge.json`` in the user's own profile.
+Two can run, each with its own file: Ask Claude on a Claude plan (mcp-bridge.json, started with the first question)
+and the Claude desktop app connector (mcp-desktop.json, only while it's turned on in Settings). Each listens on 127.0.0.1 only, on a random port, and every
+request must carry a random token. Both are written to that file in the user's own profile.
 The tools are Ask Claude's read-only ones: nothing here buys, travels, changes settings or touches the game client.
 """
 from __future__ import annotations
@@ -18,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from .. import __version__, applog
 
 BRIDGE_FILE = "mcp-bridge.json"
+DESKTOP_FILE = "mcp-desktop.json"
 MAX_BODY = 2 * 1024 * 1024
 
 
@@ -25,8 +27,8 @@ class Bridge:
     """`tools()` lists the tools; `call(name, args)` runs one and returns (text, is_error)."""
 
     def __init__(self, data_dir: Path, tools: Callable[[], List[Dict[str, Any]]],
-                 call: Callable[[str, Dict[str, Any]], Tuple[str, bool]]):
-        self.path = Path(data_dir) / BRIDGE_FILE
+                 call: Callable[[str, Dict[str, Any]], Tuple[str, bool]], file: str = BRIDGE_FILE):
+        self.path = Path(data_dir) / file
         self.token = secrets.token_urlsafe(32)
         self._tools, self._call = tools, call
         self._server: Optional[ThreadingHTTPServer] = None
@@ -72,7 +74,7 @@ class Bridge:
                         return self._send(200, {"text": text, "is_error": bool(is_error)})
                     return self._send(404, {"error": "unknown path"})
                 except Exception as e:       # report, keep serving
-                    applog.log.warning("Ask Claude tool bridge error: %s", e.__class__.__name__)
+                    applog.log.warning("Claude tool bridge error: %s", e.__class__.__name__)
                     return self._send(500, {"error": f"{e.__class__.__name__}: {e}"})
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

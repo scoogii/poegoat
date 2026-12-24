@@ -1,4 +1,6 @@
-"""poegoat-mcp.exe: the MCP server Claude Code starts for Ask Claude (stdio, newline-delimited JSON-RPC 2.0).
+"""poegoat-mcp.exe: the MCP server for PoeGoat's tools (stdio, newline-delimited JSON-RPC 2.0).
+
+Started by Claude Code for Ask Claude, or with --desktop by the Claude desktop app (mcp/connector.py).
 
 Stateless: every call goes to the running PoeGoat through its local bridge (bridge.py). Standard library only, so
 the exe stays small and starts fast. Only protocol messages go to stdout; logging goes to stderr.
@@ -16,6 +18,8 @@ from .. import __version__, paths
 
 SUPPORTED_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 NOT_RUNNING = "PoeGoat isn't running, so its tools aren't available."
+NOT_RUNNING_DESKTOP = ("PoeGoat isn't open, or its Claude app connector is off. Ask the user to open PoeGoat (and check "
+                       "Settings → Use PoeGoat in the Claude app), then try again.")
 
 
 def log(msg: str) -> None:
@@ -23,13 +27,24 @@ def log(msg: str) -> None:
 
 
 class BridgeClient:
-    def __init__(self, data_dir: Optional[Path] = None):
+    def __init__(self, data_dir: Optional[Path] = None, desktop: bool = False):
         self.data_dir = Path(data_dir) if data_dir else paths.data_dir()
+        self.desktop = desktop
+        self.file = "mcp-desktop.json" if desktop else "mcp-bridge.json"
+
+    def cached_tools(self) -> Dict[str, Any]:
+        """The Claude app often starts before PoeGoat and asks for the tools only once."""
+        if not self.desktop:
+            return {}
+        try:
+            return json.loads((self.data_dir / "mcp-tools.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
 
     def request(self, path: str, body: Dict[str, Any], timeout: float = 600) -> Optional[Dict[str, Any]]:
         """The bridge's answer, {"error": …}, or None when PoeGoat isn't running."""
         try:
-            info = json.loads((self.data_dir / "mcp-bridge.json").read_text(encoding="utf-8"))
+            info = json.loads((self.data_dir / self.file).read_text(encoding="utf-8"))
             req = urllib.request.Request(f"http://127.0.0.1:{int(info['port'])}{path}",
                                          data=json.dumps(body).encode("utf-8"), method="POST",
                                          headers={"Content-Type": "application/json",
@@ -77,14 +92,14 @@ class Server:
         if method == "ping":
             return {}
         if method == "tools/list":
-            raw = self.client.request("/tools/list", {}, timeout=20) or {}
+            raw = self.client.request("/tools/list", {}, timeout=20) or self.client.cached_tools()
             return {"tools": [{"name": t["name"], "description": t["description"], "inputSchema": t["input_schema"]}
                               for t in raw.get("tools", [])]}
         if method == "tools/call":
             r = self.client.request("/tools/call", {"name": params.get("name"),
                                                     "arguments": params.get("arguments") or {}})
             if r is None:
-                r = {"text": NOT_RUNNING, "is_error": True}
+                r = {"text": NOT_RUNNING_DESKTOP if self.client.desktop else NOT_RUNNING, "is_error": True}
             elif "text" not in r:
                 r = {"text": f"PoeGoat error: {r.get('error')}", "is_error": True}
             return {"content": [{"type": "text", "text": r["text"]}], "isError": bool(r.get("is_error"))}
@@ -114,4 +129,4 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     except (AttributeError, ValueError):
         pass
-    return serve()
+    return serve(client=BridgeClient(desktop="--desktop" in sys.argv[1:]))

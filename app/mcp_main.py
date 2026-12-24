@@ -1,4 +1,4 @@
-"""Entry point of poegoat-mcp.exe, PoeGoat's tools for Claude Code (see tradefinder_app/mcp)."""
+"""Entry point of poegoat-mcp.exe, PoeGoat's tools for Claude (see tradefinder_app/mcp)."""
 import os
 import sys
 

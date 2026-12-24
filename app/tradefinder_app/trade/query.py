@@ -68,6 +68,8 @@ class SearchRequest:
     explicit_only: bool = False             # use explicit.* ids (ignore runes/implicits) where available
     min_item_level: Optional[int] = None
     max_req_level: Optional[int] = None     # don't show gear you can't wear yet
+    min_pdps: Optional[float] = None        # weapons: at least this much physical damage per second
+    ignore_build: bool = False              # for another character: no scores, res caps or weights from the build
     target_slot: Optional[str] = None       # scorer slot to compare with, e.g. "Ring 2" (not sent to the site)
     keep_caps: bool = False                 # add the res minimums that keep your caps (service expands it)
     # v0.4.3 trade-site style filters. When `groups` is empty, stats use the older match/optional model.
@@ -115,7 +117,7 @@ class SearchRequest:
             known["sort"] = "cheapest"
         if "weights_auto" in known:
             known["weights_auto"] = known["weights_auto"] not in (False, "false", 0, "0")
-        for k in ("max_price", "min_price"):
+        for k in ("max_price", "min_price", "min_pdps"):
             if k in known:
                 known[k] = _num(known[k])
         for k in ("base_type", "name"):
@@ -306,6 +308,8 @@ def build_query(req: SearchRequest) -> Dict[str, Any]:
         filters["misc_filters"] = {"filters": {"corrupted": {"option": "true" if req.corrupted else "false"}}}
     if req.max_req_level:
         filters["req_filters"] = {"filters": {"lvl": {"max": req.max_req_level}}}
+    if req.min_pdps:                           # EE2: equipment_filters.filters.pdps
+        filters["equipment_filters"] = {"filters": {"pdps": {"min": req.min_pdps}}}
     trade: Dict[str, Any] = {}
     if req.max_price is not None or req.min_price:
         price: Dict[str, Any] = _range(req.min_price or None, req.max_price)

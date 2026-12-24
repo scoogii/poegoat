@@ -50,6 +50,14 @@ Signing can be added later without changing the updater. Options:
 
 To add it, sign `app/dist/PoeGoat/PoeGoat.exe` after PyInstaller, and the setup file after Inno Setup (`SignTool=` in `installer/poegoat.iss`), both in `installer/build_windows.ps1`. The updater could then also check the signature before it runs the installer.
 
+## PoeGoat in the Claude desktop app
+
+Off until you turn it on in **Settings → Use PoeGoat in the Claude app**. While it's on:
+- PoeGoat listens on `127.0.0.1` only, on a random port. Every request needs a random key that changes each time PoeGoat starts, and requests from web pages are refused.
+- The Claude app starts `poegoat-mcp.exe`, which reads that key from `%LOCALAPPDATA%\PoeGoat\mcp-desktop.json` in your Windows profile. Other programs running as your Windows user could read it too, as they could the rest of your profile.
+- The tools read, search and calculate. None of them buys, whispers, travels or touches the game, and none returns your cookies or sign-in.
+- What a tool returns (your build, listings, prices) goes to Claude as part of your chat there.
+
 ## What the app stores
 
 Everything stays on your PC, in `%LOCALAPPDATA%\PoeGoat`:

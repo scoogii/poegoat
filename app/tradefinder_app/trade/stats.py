@@ -101,6 +101,21 @@ STATS: Dict[str, StatDef] = {s.key: s for s in [
             source="ee2", note="local weapon mod"),
     StatDef("crit_local", "% increased Critical Hit Chance (weapon)", None, "explicit.stat_2375316951", "%",
             source="ee2", note="local weapon mod"),
+    # attack / melee builds (EE2 stats.ndjson: melee_skill_gem_level_+, attack_minimum_added_*, local_minimum_added_*,
+    # *mana_leech_from_physical*). The trade site compares the average of "Adds # to #".
+    StatDef("melee_levels", "+Level of all Melee Skills", None, "explicit.stat_9187492", source="ee2"),
+    StatDef("added_phys_attacks", "Adds Physical Damage to Attacks (avg)", None, "explicit.stat_3032590688",
+            source="ee2", note="rings and gloves; weapons roll the local mod"),
+    StatDef("added_lightning_attacks", "Adds Lightning Damage to Attacks (avg)", None, "explicit.stat_1754445556",
+            source="ee2", note="rings and gloves; weapons roll the local mod"),
+    StatDef("added_lightning_local", "Adds Lightning Damage (weapon, avg)", None, "explicit.stat_3336890334",
+            source="ee2", note="local weapon mod"),
+    StatDef("added_cold_local", "Adds Cold Damage (weapon, avg)", None, "explicit.stat_1037193709",
+            source="ee2", note="local weapon mod"),
+    StatDef("mana_leech_local", "% Physical Damage leeched as Mana (weapon)", None, "explicit.stat_669069897", "%",
+            source="ee2", note="local weapon mod"),
+    StatDef("mana_leech_attacks", "% Physical Attack Damage leeched as Mana", None, "explicit.stat_707457662", "%",
+            source="ee2"),
 ]}
 
 SHORT_LABELS: Dict[str, str] = {
@@ -116,13 +131,21 @@ SHORT_LABELS: Dict[str, str] = {
     "grenade_cdr": "Grenade CDR", "grenade_dmg": "Grenade dmg %",
     "phys_local": "Phys dmg % (weapon)", "added_phys_local": "Added phys (weapon)",
     "attack_speed_local": "Attack speed (weapon)", "crit_local": "Crit chance (weapon)",
+    "melee_levels": "Melee levels", "added_phys_attacks": "Added phys (attacks)",
+    "added_lightning_attacks": "Added lightning (attacks)", "added_lightning_local": "Added lightning (weapon)",
+    "added_cold_local": "Added cold (weapon)", "mana_leech_local": "Mana leech (weapon)",
+    "mana_leech_attacks": "Mana leech (attacks)",
 }
+
+# mods with a global "to Attacks" version and a local weapon version
+_LOCAL_ON_WEAPONS = {"added_fire_attacks": "added_fire_local", "added_phys_attacks": "added_phys_local",
+                     "added_lightning_attacks": "added_lightning_local", "mana_leech_attacks": "mana_leech_local"}
 
 
 def resolve_stat(key: str, slot_key: str) -> str:
-    """The stat a request really means on this slot (weapons: added fire is the local mod)."""
-    if key == "added_fire_attacks" and SLOTS.get(slot_key) and SLOTS[slot_key].group == "Weapons":
-        return "added_fire_local"
+    """The stat a request really means on this slot (weapons roll the local version of added damage)."""
+    if key in _LOCAL_ON_WEAPONS and SLOTS.get(slot_key) and SLOTS[slot_key].group == "Weapons":
+        return _LOCAL_ON_WEAPONS[key]
     return key
 
 _RES = ["life", "fire_res", "cold_res", "lightning_res", "chaos_res", "total_ele_res"]
@@ -141,18 +164,22 @@ class SlotDef:
 
 
 _W = ("proj_levels", "added_fire_local", "ele_dmg_attacks", "fire_dmg", "ignite_mag", "empty_prefix", "empty_suffix")
+_ATTACK = ["added_phys_attacks", "added_lightning_attacks", "mana_leech_attacks"]
+_MELEE_W = ("added_phys_local", "phys_local", "melee_levels", "added_lightning_local", "added_cold_local",
+            "added_fire_local", "attack_speed_local", "crit_local", "mana_leech_local", "ele_dmg_attacks",
+            "empty_prefix", "empty_suffix")
 SLOTS: Dict[str, SlotDef] = {s.key: s for s in [
     # "Any": no category filter (needs a stat, base type or unique name; the scorer works out the slot).
     SlotDef("any", "Any", "", None, (), "Any"),
-    SlotDef("ring", "Ring", "accessory.ring", None, tuple(_RES + _ATTR + ["mana", "all_attr", "added_fire_attacks",
-                                                                          "empty_prefix", "empty_suffix"])),
+    SlotDef("ring", "Ring", "accessory.ring", None, tuple(_RES + _ATTR + ["mana", "all_attr", "added_fire_attacks"]
+                                                               + _ATTACK + ["empty_prefix", "empty_suffix"])),
     SlotDef("amulet", "Amulet", "accessory.amulet", "Amulet",
-            tuple(_RES + _ATTR + ["spirit", "proj_levels", "mana", "all_attr", "es", "empty_prefix", "empty_suffix"])),
+            tuple(_RES + _ATTR + ["spirit", "proj_levels", "melee_levels", "mana", "all_attr", "es", "empty_prefix", "empty_suffix"])),
     SlotDef("belt", "Belt", "accessory.belt", "Belt", tuple(_RES + ["str", "armour_flat", "stun_threshold",
                                                                      "empty_prefix", "empty_suffix"])),
     SlotDef("helmet", "Helmet", "armour.helmet", "Helmet", tuple(_ARMOUR)),
     SlotDef("body", "Body Armour", "armour.chest", "Body Armour", tuple(_ARMOUR + ["spirit", "life_pct"])),
-    SlotDef("gloves", "Gloves", "armour.gloves", "Gloves", tuple(_ARMOUR + ["added_fire_attacks"])),
+    SlotDef("gloves", "Gloves", "armour.gloves", "Gloves", tuple(_ARMOUR + ["added_fire_attacks"] + _ATTACK)),
     SlotDef("boots", "Boots", "armour.boots", "Boots", tuple(["move_speed"] + _ARMOUR)),
     SlotDef("focus", "Focus", "armour.focus", None, tuple(_RES + ["es", "cast_speed", "int"])),
     SlotDef("buckler", "Buckler", "armour.buckler", None, tuple(_ARMOUR)),
@@ -167,6 +194,10 @@ SLOTS: Dict[str, SlotDef] = {s.key: s for s in [
     SlotDef("staff", "Staff", "weapon.staff", "Weapon 1", ("cast_speed", "int", "mana"), "Weapons"),
     SlotDef("wand", "Wand", "weapon.wand", "Weapon 1", ("cast_speed", "int", "mana"), "Weapons"),
     SlotDef("talisman", "Talisman", "weapon.talisman", "Weapon 1", _W, "Weapons"),
+    # EE2 CATEGORY_TO_TRADE_ID: weapon.dagger, weapon.trap. No scorer slot: PoeGoat's scorer has no bases for these
+    # yet, so they are never compared with whatever is in the build's Weapon 1.
+    SlotDef("dagger", "Dagger", "weapon.dagger", None, _MELEE_W, "Weapons"),
+    SlotDef("trap", "Trap", "weapon.trap", None, _MELEE_W, "Weapons"),
     SlotDef("jewel", "Jewel", "jewel", None, ("life_pct", "fire_dmg", "ignite_mag"), "Other"),
 ]}
 
@@ -185,6 +216,7 @@ SLOT_ALIASES: Dict[str, str] = {
     "two handed mace": "twomace", "2h": "twomace", "one hand mace": "onemace", "1h mace": "onemace",
     "q staff": "warstaff", "qstaff": "warstaff", "warstaff": "warstaff", "crossbows": "crossbow", "bows": "bow",
     "spears": "spear", "wands": "wand", "sceptres": "sceptre", "jewels": "jewel", "shield": "buckler",
+    "dagger": "dagger", "daggers": "dagger", "knife": "dagger", "trap": "trap", "traps": "trap",
 }
 
 STAT_ALIASES: Dict[str, str] = {
@@ -219,6 +251,10 @@ STAT_ALIASES: Dict[str, str] = {
     "free prefix": "empty_prefix", "free prefixes": "empty_prefix", "open prefixs": "empty_prefix",
     "free suffix": "empty_suffix", "free suffixes": "empty_suffix", "ignite magnitude": "ignite_mag",
     "fire dmg": "fire_dmg", "added fire": "added_fire_attacks", "fire to attacks": "added_fire_attacks",
+    "added phys": "added_phys_attacks", "added physical": "added_phys_attacks", "flat phys": "added_phys_attacks",
+    "phys to attacks": "added_phys_attacks", "added lightning": "added_lightning_attacks",
+    "melee levels": "melee_levels", "melee level": "melee_levels", "melee skill levels": "melee_levels",
+    "mana leech": "mana_leech_attacks",
 }
 
 
@@ -228,7 +264,7 @@ CLASS_TO_SLOT: Dict[str, str] = {
     "Gloves": "gloves", "Boots": "boots", "Focus": "focus", "Buckler": "buckler", "Quiver": "quiver",
     "Crossbow": "crossbow", "Bow": "bow", "Spear": "spear", "Warstaff": "warstaff", "Two Hand Mace": "twomace",
     "One Hand Mace": "onemace", "Sceptre": "sceptre", "Staff": "staff", "Wand": "wand", "Talisman": "talisman",
-    "Jewel": "jewel",
+    "Jewel": "jewel", "Dagger": "dagger", "Trap": "trap",
 }
 
 

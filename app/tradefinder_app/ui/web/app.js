@@ -1352,6 +1352,9 @@ function renderSettings(){
       <p class="fine">The app never sees or stores your password and never reads cookies. Your PoB code, searches and price history stay in a local SQLite file. The trade API is unofficial: the app searches only when you click, at a human pace.</p></div>
     <div class="panel" id="claude-settings"><div class="panel-head"><h2>Ask Claude</h2><span class="tag tag-muted">optional</span></div>
       ${claudeKeyForm(true)}</div>
+    <div class="panel" id="connector-panel"><div class="panel-head"><h2>Use PoeGoat in the Claude app</h2><span class="tag tag-muted">optional</span></div>
+      <p style="margin:0 0 10px">Lets the Claude desktop app on this PC use PoeGoat's tools: live trade search through your signed-in window, price checks, your character, Path of Building and the passive tree. What they return goes to Claude as part of your chat there.</p>
+      <div id="connector-body" aria-live="polite"><p class="fine">Checking for the Claude app…</p></div></div>
     <div class="panel"><div class="panel-head"><h2>Build</h2></div>
       <div class="grid2">${f('s-quest-spirit', 'Quest Spirit (added to PoB)', `<input id="s-quest-spirit" type="number" min="0" max="500" step="1" value="${esc(s.quest_spirit)}">`, 'Path of Building exports often miss the Spirit from campaign quests (1.0: +30, +30, +40 = 100). It is added before blockers and scores. Set 0 if your PoB already counts it.')}
       <div></div></div>
@@ -1375,6 +1378,33 @@ function renderSettings(){
   $('#btn-update-check').onclick = () => checkUpdates(true);
   $('#btn-update-install').onclick = installUpdate;
   if (S.update) showUpdateInSettings(S.update);
+  loadConnector();
+}
+
+/* ---------------------------------------------------------------- PoeGoat in the Claude app (v0.7.0) */
+async function loadConnector(on){
+  const el = $('#connector-body'); if (!el) return;
+  let st;
+  try {
+    st = on === undefined ? await backend.call('connector_status') : await backend.call('connector_set', {on});
+    if (on === true) toast('Added to the Claude app', 'Now quit the Claude app from the system tray (right-click its icon → Quit) and open it again.', 'ok', 9000);
+    if (on === false) toast('Removed from the Claude app', 'Restart the Claude app to finish.', 'info', 5000);
+  } catch (e) {
+    if (on === undefined) { el.innerHTML = `<p class="fine v-warn">${esc(e.message)}</p>`; return; }
+    toast(on ? 'Could not add PoeGoat' : 'Could not remove PoeGoat', e.message, 'error', 9000);
+    return loadConnector();
+  }
+  const ready = st.enabled && st.current, warn = st.error ? `<p class="fine v-warn">${esc(st.error)}</p>` : '';
+  if (!st.program_found) el.innerHTML = `<p class="fine v-warn">poegoat-mcp.exe is missing from the PoeGoat folder. Reinstall PoeGoat.</p>`;
+  else if (!st.claude_found) el.innerHTML = `<p class="fine">The Claude desktop app wasn't found on this PC. Install it from <b>claude.ai/download</b>, open it once, then check again.</p>
+    <button class="btn btn-ghost btn-sm" type="button" id="conn-check">Check again</button>`;
+  else el.innerHTML = `${warn}${ready ? `<p style="margin:0 0 8px"><span class="tag tag-ok">On</span> ${st.calls ? `Used ${st.calls} time${st.calls === 1 ? '' : 's'} since PoeGoat opened.` : 'Keep PoeGoat open and signed in while you use it.'}</p>` : ''}
+    <div class="input-row">${ready ? '' : `<button class="btn btn-gold" type="button" id="conn-on">${st.added ? 'Repair' : 'Add to the Claude app'}</button>`}
+      ${st.enabled || st.added ? '<button class="btn btn-ghost" type="button" id="conn-off">Remove</button>' : ''}</div>
+    <p class="fine">Adds a "poegoat" entry to the Claude app's settings file and keeps a backup. The tools only read, search and calculate: nothing buys, travels or touches the game.</p>`;
+  if ($('#conn-on')) $('#conn-on').onclick = () => loadConnector(true);
+  if ($('#conn-off')) $('#conn-off').onclick = () => loadConnector(false);
+  if ($('#conn-check')) $('#conn-check').onclick = () => loadConnector();
 }
 
 /* ---------------------------------------------------------------- updates */
