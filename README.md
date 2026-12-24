@@ -44,6 +44,14 @@ PoeGoat installs per user (no admin), shows up in the Start menu, and **updates 
 
 **Privacy:** the key is stored in Windows Credential Manager (or, if that isn't available, in a file encrypted with Windows DPAPI for your user). It is never written to PoeGoat's database or settings, never logged, only shown masked (`sk-ant-…1234`), and sent only to `https://api.anthropic.com`. What you type, your build summary and the tool results (listings, prices, simulated stats) are sent to Anthropic to get answers; your pathofexile.com session and cookies are not. Chats are saved in PoeGoat's local database so you can reopen them (list on the left of Ask Claude: rename, delete, **Delete all**); the key is never saved in them. Turn **Settings → Ask Claude → Save chats** off to keep conversations in memory only until PoeGoat closes. **Remove key** deletes the key from the PC.
 
+### Use PoeGoat in the Claude desktop app (optional)
+
+1. In PoeGoat: **Settings → Use PoeGoat in the Claude app → Add to the Claude app**.
+2. Quit the Claude app from the system tray (right-click its icon → **Quit**) and open it again.
+3. Keep PoeGoat open and signed in, then ask Claude something like "Using PoeGoat, find two daggers a level 16 character can use, under 10 ex".
+
+Claude can search for characters other than the one loaded in PoeGoat. It can't buy anything: you open the listing yourself. If the trade site shows a Cloudflare check, finish it in PoeGoat's sign-in window. **Remove** in the same panel takes it out again.
+
 ### 3. Updates
 
 PoeGoat checks for a new version when it starts (at most every 6 hours). When one is out you'll see **Update to vX.Y.Z**; click it and PoeGoat downloads the new installer, checks its SHA-256 checksum, closes, updates and reopens by itself. You can also click **Settings → Check for updates**.

@@ -89,6 +89,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "claude_model": "claude-sonnet-5-5",
     "claude_provider": None,               # v0.6.0: "account" (Claude plan via Claude Code) | "api" | None = pick
     "claude_account_model": "sonnet",
+    "claude_app_connector": False,         # v0.7.0: the Claude desktop app may use PoeGoat's tools (mcp/connector.py)
     "connector_cleaned": False,            # v0.6.0: v0.5.0's entry in the Claude desktop app was looked for once
     "pob_listing_dps": False,              # v0.4.4: also run Path of Building on weapon listings (slower)
     "save_chats": True,                    # v0.4.6: keep Ask Claude chats in this database (off = memory only)

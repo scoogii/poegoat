@@ -253,6 +253,16 @@ class Api:
                    "console_url": "https://console.anthropic.com/"})
         return st
 
+    # ---------------------------------------------------------- PoeGoat in the Claude desktop app (v0.7.0)
+    def _m_connector_status(self) -> Dict[str, Any]:
+        return self._ctx.connector.status()
+
+    def _m_connector_set(self, on: bool) -> Dict[str, Any]:
+        try:
+            return self._ctx.connector.enable() if on else self._ctx.connector.disable()
+        except (RuntimeError, ValueError, OSError) as e:
+            raise QueryError(str(e))
+
     # ---------------------------------------------------------- Claude plan through Claude Code (v0.6.0)
     def _m_claude_account_status(self, refresh: bool = True) -> Dict[str, Any]:
         """Slow (starts claude twice), so the page asks for it separately."""

@@ -3,6 +3,20 @@
 Each release's section below becomes its GitHub Release notes. A release needs a section here
 before it can be published (see RELEASING.md).
 
+## v0.7.0
+
+**New**
+- **PoeGoat in the Claude app is back.** Turn it on in **Settings → Use PoeGoat in the Claude app**, then restart the Claude app. Claude there can search the trade site through your signed-in PoeGoat window and see the actual listings, and use price checks, your character, Path of Building and the passive tree. It's off until you add it, and PoeGoat needs to be open.
+- **Daggers and traps** can be searched, in Trade Finder and by Claude.
+- **Melee stats:** melee skill levels, added physical and lightning damage to attacks, mana leech, and added lightning and cold damage on weapons.
+- **Gear for another character.** Claude can search for a character that isn't the one loaded in PoeGoat, such as a new one you're levelling. It can limit results to a required level and a minimum physical DPS, and nothing is scored against your main.
+
+**Fixed**
+- Updating PoeGoat no longer gets stuck on `poegoat-mcp.exe` when the Claude app is using it. Restart the Claude app after an update to reconnect it.
+
+**Good to know**
+- PoeGoat doesn't score daggers and traps against your build yet. Results are sorted by price, or by the stat weights you or Claude choose.
+
 ## v0.6.2
 
 **Fixed**

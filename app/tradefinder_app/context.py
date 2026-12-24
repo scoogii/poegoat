@@ -35,6 +35,7 @@ class AppContext:
     updater: Optional[Updater] = None
     keys: Any = None                  # assistant.keystore.KeyStore (Ask Claude API key)
     claude: Any = None                # assistant.chat.ChatSession (one conversation per session)
+    connector: Any = None             # mcp.connector.DesktopConnector (PoeGoat's tools in the Claude desktop app)
     shell: Any = None
     pob: Any = None                   # pobcompare.PobService (Path of Building's engine, headless)
     tree: Any = None                  # treeservice.TreeService (passive tree, diffs, respec; v0.4.6)
@@ -46,6 +47,8 @@ class AppContext:
         try:
             if self.pob is not None:
                 self.pob.engine.stop()
+            if self.connector is not None:
+                self.connector.shutdown()
             if self.claude is not None:
                 self.claude.shutdown()
             self.storage.close()
@@ -76,6 +79,8 @@ def build_context(transport: Transport, data_dir: Optional[Path] = None, *, demo
     from .assistant.claude_code import ClaudeCode
     ctx.claude = ChatSession(ctx, ClaudeClient(keys.get, opener=claude_opener), keys.get,
                              code=ClaudeCode(d / "claude-code"), data_dir=d)
+    from .mcp.connector import DesktopConnector
+    ctx.connector = DesktopConnector(ctx, d)
     from .pobcompare import PobService
     ctx.pob = PobService(trade)               # starts LuaJIT only when first asked for a number
     trade.pob_weights = ctx.pob.weapon_weights  # "Best for my build" weapon weights from PoB (falls back itself)

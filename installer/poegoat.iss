@@ -124,6 +124,20 @@ begin
   end;
 end;
 
+{ The Claude app keeps poegoat-mcp.exe running while its PoeGoat connector is on, which would lock the file. }
+procedure StopConnector;
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM poegoat-mcp.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopConnector;
+  Result := '';
+end;
+
 function InitializeSetup: Boolean;
 begin
   if IsUpdate then
@@ -134,4 +148,6 @@ end;
 function InitializeUninstall: Boolean;
 begin
   Result := AskUntilClosed('uninstall');
+  if Result then
+    StopConnector;
 end;

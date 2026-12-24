@@ -45,6 +45,7 @@ _FROM_SCORER: Dict[str, Callable[[Dict[str, float]], Optional[float]]] = {
     "ignite_mag": lambda s: s.get("ignite_mag", 0.0),
     "added_fire_attacks": lambda s: s.get("added_fire_attacks", 0.0),
     "added_fire_local": lambda s: s.get("added_fire", 0.0),
+    "added_phys_attacks": lambda s: s.get("added_phys_attacks", 0.0),
     "ele_dmg_attacks": lambda s: s.get("ele_dmg_attacks", 0.0),
     "proj_levels": lambda s: s.get("proj_levels", 0.0),
     "phys_local": lambda s: s.get("phys_pct", 0.0),

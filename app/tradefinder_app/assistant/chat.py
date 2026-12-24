@@ -124,6 +124,9 @@ a weighted sum of the stats that matter for this build and slot, so you see the 
 search_trade returns the weights it used: say in one line what it optimised for. Pass weights to shift the focus \
 when the user asks (e.g. more life). Never recommend from a cheapest-first list (sort="cheapest") unless the user \
 asked for the cheapest item. For a weapon, confirm the top 1-3 picks with pob_compare_item before recommending one.
+- OTHER CHARACTERS: if the user wants gear for a character that isn't the one below (another class or level, e.g. a \
+new character they're levelling), pass for_other_character=true and max_req_level to search_trade. Then nothing is \
+scored: choose from the mods, pdps and price, and don't run Path of Building or the plan simulator for it.
 - search_trade runs a real, rate-limited search through the user's signed-in PoeGoat window. You have at most \
 {max_searches} search_trade calls per question (enforced: after that it returns search_budget_used), so plan them: \
 the slots that matter most first, only the truly required minimums as stats (the weights rank the rest), never the \
